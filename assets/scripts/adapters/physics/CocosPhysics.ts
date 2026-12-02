@@ -155,9 +155,9 @@ export class CocosPhysics implements PhysicsPort {
         });
         const ball = read(this.bodies.get('ball')!);
         const goal = detectGoal({ ball }, this.config);
-        const ballPlayerContacts = [...this.ballPlayerContacts];
+        const ballPlayerContacts = Array.from(this.ballPlayerContacts);
         this.ballPlayerContacts.clear();
-        return { players: [...this.bodies].filter(([id]) => id !== 'ball').map(([instanceId, body]) => ({ instanceId, ...read(body) })),
+        return { players: Array.from(this.bodies).filter(([id]) => id !== 'ball').map(([instanceId, body]) => ({ instanceId, ...read(body) })),
             ball, ballPlayerContacts, goal: goal === 'blue' ? 'top' : goal === 'red' ? 'bottom' : null };
     }
     /** 仅供本地球面图案显示；角度尚未进入跨设备权威状态。 */

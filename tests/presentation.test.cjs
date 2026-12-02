@@ -7,6 +7,15 @@ const ts = require('typescript');
 
 // 加载真实表现层代码，只替换引擎边界，覆盖以前纯规则测试没有走到的事件处理链。
 const cache = new Map();
+class MenuSocket {
+  static latest;
+  readyState = 0;
+  bufferedAmount = 0;
+  constructor() { MenuSocket.latest = this; }
+  close() { this.readyState = 3; }
+  send(data) { this.sent = JSON.parse(data); }
+  open() { this.readyState = 1; this.onopen(); }
+}
 class Vec3 { constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; } }
 class Color {
   constructor(r = 255, g = 255, b = 255, a = 255) { this.r = r; this.g = g; this.b = b; this.a = a; }
@@ -32,7 +41,7 @@ function load(relative) {
     if (name.startsWith('.')) return load(path.resolve(path.dirname(filename), name + '.ts'));
     throw new Error(`Unexpected import ${name}`);
   };
-  vm.runInNewContext(source, { exports, require: requireLocal, console }, { filename });
+  vm.runInNewContext(source, { exports, require: requireLocal, console, setTimeout, clearTimeout, WebSocket: MenuSocket }, { filename });
   return exports;
 }
 const { Boot } = load('assets/scripts/presentation/Boot.ts');
@@ -347,6 +356,36 @@ test('远程菜单空加入码不能创建房间，连接口令校验可见，�
   controller.requestRemote('wss://example.com', 'test-key-12345678', 'Create', '');
   assert.equal(requests[0].remote.action, 'Create');
   controller.client = { side: 'blue' }; assert.equal(controller.side, 'blue');
+});
+test('附近地址和远程握手失败后保留当前表单，取消连接后忽略迟到的成功事件', async () => {
+  const conditions = { seed: 1, randomState: 1, values: {} };
+  const controller = new LanController(undefined, config, catalog, conditions, {});
+  const menu = {
+    setBusy(message, cancel) { this.message = message; this.cancel = cancel; },
+    restore(message) { this.message = message; this.cancel = undefined; },
+  };
+  controller.menu = menu;
+  await controller.joinRoom('invalid');
+  assert.match(menu.message, /房主的 IPv4/);
+  assert.equal(controller.menu, menu);
+
+  const remote = { action: 'Join', accessKey: 'test-key-12345678', roomCode: 'ABC123' };
+  const first = controller.joinRoom('wss://example.com', remote);
+  const firstSocket = MenuSocket.latest;
+  firstSocket.open(); await first;
+  assert.equal(firstSocket.sent.roomCode, remote.roomCode);
+  firstSocket.onmessage({ data: JSON.stringify({ type: 'Ended', reason: '连接口令错误' }) });
+  assert.equal(menu.message, '连接口令错误');
+  assert.equal(controller.menu, menu);
+  assert.equal(controller.isNetwork, false);
+
+  const retry = controller.joinRoom('wss://example.com', remote);
+  const secondSocket = MenuSocket.latest;
+  menu.cancel(); await retry;
+  secondSocket.open();
+  assert.equal(secondSocket.readyState, 3);
+  assert.equal(menu.message, '已取消连接');
+  assert.equal(controller.isNetwork, false);
 });
 test('触点转换使用渲染相机，适应视口偏移和不同缩放', () => {
   for (const scale of [0.5, 1, 1.5]) {

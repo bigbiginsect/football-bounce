@@ -72,7 +72,7 @@ test('真实服务组合层用Box2D贯通两远程客户端、连续运动与关
     await server.close(); pump(); assert.deepEqual(server.gateway.getStats(), { rooms: 0, connections: 0 });
     assert.equal(blue.events.ended.length, 1); assert.equal(red.events.ended.length, 1);
 });
-test('真实电脑服务HTTP/WebSocket监听与双客户端握手', async t => {
+test('真实电脑服务在 WebSocket 上完成校验、双方发射、结算、重开与断线', { timeout: 20000 }, async t => {
     let dependencies;
     try { dependencies = loadDependencies(); } catch { t.skip('server的ws/Box2D依赖尚未安装，须联网安装后复验'); return; }
     const allowed = await new Promise((resolve, reject) => {
@@ -89,17 +89,93 @@ test('真实电脑服务HTTP/WebSocket监听与双客户端握手', async t => {
     t.after(() => server.close()); const address = await server.listen();
     const health = await fetch(`http://127.0.0.1:${address.port}/healthz`); assert.deepEqual(await health.json(), { ok: true });
     const config = freezeConfig(prototypeConfig), catalog = parsePlayerCatalog(require('../assets/resources/config/players.json'));
-    const connect = async (action, roomCode = '') => {
+    const pause = () => new Promise(resolve => setTimeout(resolve, 5));
+    const waitFor = async predicate => {
+        const deadline = Date.now() + 3000;
+        for (;;) {
+            const result = predicate(); if (result) return result;
+            if (Date.now() >= deadline) throw new Error('等待真实 WebSocket 消息超时');
+            await pause();
+        }
+    };
+    const connect = async (action, roomCode = '', key = accessKey) => {
         const socket = new WebSocket(`ws://127.0.0.1:${address.port}/football`);
+        t.after(() => socket.close());
         await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
         const peer = { send: data => socket.send(data), close: () => socket.close() };
-        socket.onmessage = e => peer.onMessage?.(e.data); socket.onclose = () => peer.onClose?.();
-        const client = new LanClient(peer, config, catalog, { welcomed() {}, roomChanged() {}, snapshot() {}, rejected() {}, ended() {} }, { action, roomCode, accessKey });
-        client.start();
-        const deadline = Date.now() + 2000;
-        while (!client.getRoom()) { if (Date.now() >= deadline) throw Error('握手超时'); await new Promise(r => setTimeout(r, 10)); }
-        return client;
+        const session = { socket, frames: new Map(), pongs: 0 };
+        socket.onmessage = event => {
+            if (JSON.parse(event.data).type === 'Pong') session.pongs++;
+            peer.onMessage?.(event.data);
+        };
+        socket.onclose = () => peer.onClose?.();
+        const client = new LanClient(peer, config, catalog, { welcomed() {}, roomChanged() {},
+            snapshot: state => {
+                session.frames.set(`${state.matchId}:${state.revision}`, state);
+                if (session.frames.size > 40) session.frames.delete(session.frames.keys().next().value);
+            }, rejected: reason => { session.rejection = reason; }, ended: reason => { session.ended = reason; },
+        }, { action, roomCode, accessKey: key });
+        session.client = client; client.start();
+        await waitFor(() => client.getRoom() || session.ended);
+        return session;
     };
-    const blue = await connect('Create'); const red = await connect('Join', blue.getRoom().code);
-    assert.equal(blue.side, 'blue'); assert.equal(red.side, 'red'); blue.close(); red.close();
+    const refused = await connect('Create', '', 'wrong-key-12345678');
+    assert.equal(refused.ended, '连接口令错误');
+    assert.equal(server.gateway.getStats().rooms, 0);
+    const blue = await connect('Create'); const red = await connect('Join', blue.client.getRoom().code);
+    assert.equal(blue.client.side, 'blue'); assert.equal(red.client.side, 'red');
+    const parties = [blue, red];
+    const ping = async () => {
+        const counts = parties.map(session => session.pongs);
+        for (const { client } of parties) client.tick(1);
+        await waitFor(() => parties.every((session, index) => session.pongs > counts[index]));
+    };
+    const shared = predicate => {
+        for (const [id, state] of [...blue.frames].reverse()) {
+            const other = red.frames.get(id);
+            if (other && predicate(state)) { assert.deepEqual(state, other); return state; }
+        }
+    };
+    const ready = () => {
+        const selection = { formationId: '2-1-2', templateIds: defaultLineups().blue.map(p => p.templateId) };
+        for (const { client } of parties) client.ready(selection);
+    };
+    ready();
+    let state = await waitFor(() => shared(frame => frame.phase === 'Aiming'));
+    const firstMatch = state.matchId;
+    const acted = new Set();
+    for (let shot = 0; shot < 2; shot++) {
+        const { activeOperatorId: side, turnNumber } = state;
+        const player = state.players.find(p => p.ownerId === side && p.templateId === 'van-dijk');
+        const active = side === 'blue' ? blue : red; acted.add(side);
+        assert.equal(active.client.launch({ type: 'Launch', commandId: `real-shot-${shot}`, matchId: firstMatch, turnNumber,
+            operatorId: side, playerId: player.instanceId, power: 0.18, direction: { x: 1, y: 0 } }), true);
+        await waitFor(() => shared(frame => frame.phase === 'Simulating' && frame.turnNumber === turnNumber));
+        // 推进权威时钟，仍由真实 Box2D 按固定步完成物理，快照由实际套接字传输。
+        const settled = () => shared(frame => frame.phase === 'Aiming' && frame.turnNumber > turnNumber);
+        for (let step = 0; step < 240 && !settled(); step++) {
+            if (step % 20 === 0) await ping();
+            server.gateway.tick(0.1); await pause();
+        }
+        state = await waitFor(settled);
+        assert.ok(state.players.find(p => p.instanceId === player.instanceId).position.x > player.position.x);
+    }
+    assert.deepEqual([...acted].sort(), ['blue', 'red']);
+    assert.equal(blue.rejection, undefined); assert.equal(red.rejection, undefined);
+    const clockSteps = Math.ceil(state.clock.remainingMs / 6000);
+    for (let step = 0; step < clockSteps; step++) {
+        await ping(); server.gateway.tick(6);
+    }
+    const finished = await waitFor(() => shared(frame => frame.phase === 'Finished'));
+    assert.equal(finished.clock.remainingMs, 0); assert.ok(finished.result);
+
+    blue.client.rematch();
+    await waitFor(() => parties.every(({ client }) => client.getRoom().round === 2 && client.getRoom().stage === 'Selecting'));
+    ready();
+    await waitFor(() => shared(frame => frame.matchId !== firstMatch && frame.phase === 'Aiming'));
+    red.socket.close();
+    await waitFor(() => blue.ended);
+    assert.match(blue.ended, /断开/);
+    await waitFor(() => server.gateway.getStats().connections === 0);
+    assert.equal(server.gateway.getStats().rooms, 0);
 });

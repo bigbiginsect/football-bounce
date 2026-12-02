@@ -11,7 +11,7 @@ function loadDependencies() {
         if (version[0] !== 8 || version[1] < 21) throw new Error('ws版本须为8.21或更新的8.x');
         return { WebSocketServer: ws.WebSocketServer, WebSocket: ws.WebSocket, box2d: require('@cocos/box2d') };
     } catch (error) {
-        throw new Error(`请先在项目根目录执行 npm --prefix server install --ignore-scripts --no-audit --no-fund。${error.message}`);
+        throw new Error(`请先在项目根目录执行 npm --prefix server ci --ignore-scripts --no-audit --no-fund。${error.message}`);
     }
 }
 function serverConfig(env) {

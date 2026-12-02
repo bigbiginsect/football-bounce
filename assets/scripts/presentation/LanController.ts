@@ -64,30 +64,40 @@ export class LanController {
         if (action === 'Join' && !isRoomCode(code)) { this.menu?.setMessage('请输入6位字母数字房间码'); return; }
         void this.joinRoom(address, { action, accessKey: key, roomCode: code });
     }
+    private beginConnection(message: string): number {
+        const token = ++this.generation;
+        this.menu?.setBusy(message, () => {
+            if (token === this.generation) this.connectionFailed('已取消连接');
+        });
+        return token;
+    }
+    private connectionFailed(reason: string): void {
+        this.cleanup();
+        this.menu?.restore(reason);
+    }
     private async createRoom(): Promise<void> {
         if (this.isNetwork) return;
-        const token = ++this.generation;
-        this.menu?.setBusy('正在创建附近房间…'); this.roomConditions = this.localConditions;
-        this.host = new LanHost(`lan-${Date.now()}-${token}`, this.config, this.catalog, this.roomConditions, {
+        const token = this.beginConnection('正在创建附近房间…');
+        this.roomConditions = this.localConditions;
+        const host = new LanHost(`lan-${Date.now()}-${token}`, this.config, this.catalog, this.roomConditions, {
             createMatch: (lineups, id, conditions) => this.hooks.createMatch(lineups, id, conditions),
             roomChanged: room => this.roomChanged(room), ended: reason => this.end(reason),
             ballAngle: () => this.hooks.ballAngle(),
         });
+        this.host = host;
         const server = new LanSocketServer(); this.server = server;
         try {
-            await server.listen(peer => this.host?.attach(peer), reason => this.end(reason));
+            await server.listen(peer => host.attach(peer), reason => this.end(reason));
             if (this.disposed || token !== this.generation) { server.close(); return; }
-            this.roomChanged(this.host!.getRoom());
+            this.roomChanged(host.getRoom());
         } catch (error) {
-            if (!this.disposed && token === this.generation) this.openMenu(String(error instanceof Error ? error.message : error));
+            if (!this.disposed && token === this.generation) this.connectionFailed(error instanceof Error ? error.message : String(error));
         }
     }
     private async joinRoom(address: string, remote?: RemoteRequest): Promise<void> {
         if (this.isNetwork) return;
-        const token = ++this.generation;
+        const token = this.beginConnection(remote ? '正在连接电脑服务…' : '正在连接房主…');
         try {
-            if (remote?.action === 'Join' && !isRoomCode(remote.roomCode)) throw new Error('请输入6位字母数字房间码');
-            this.menu?.setBusy(remote ? '正在连接电脑服务…' : '正在连接房主…');
             this.attempt = remote ? connectRemote(address) : connectLan(address);
             const peer = await this.attempt.result;
             if (this.disposed || token !== this.generation) { peer.close(); return; }
@@ -99,7 +109,7 @@ export class LanController {
             }, remote);
             this.client.start();
         } catch (error) {
-            if (!this.disposed && token === this.generation) this.openMenu(error instanceof Error ? error.message : String(error));
+            if (!this.disposed && token === this.generation) this.connectionFailed(error instanceof Error ? error.message : String(error));
         }
     }
     private roomChanged(room: RoomStatus): void {
@@ -132,7 +142,11 @@ export class LanController {
     rematch(): void { if (this.host) this.host.rematch(); else this.client?.rematch(); }
     tick(seconds: number): void { this.host?.tick(seconds); this.client?.tick(seconds); }
     interrupt(): void { if (this.isNetwork) this.end('游戏切到后台，房间已关闭，请重新连接'); }
-    private end(reason: string): void { if (!this.closing && !this.disposed) this.openMenu(reason); }
+    private end(reason: string): void {
+        if (this.closing || this.disposed) return;
+        if (this.room) this.openMenu(reason);
+        else this.connectionFailed(reason);
+    }
     private cleanup(): void {
         this.closing = true; this.generation++;
         this.host?.close(); this.host = undefined;

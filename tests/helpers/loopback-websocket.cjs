@@ -18,9 +18,10 @@ class LoopbackServer {
             const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
             socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
             this.sockets.add(socket);
-            const connection = { readyState: 1,
+            // Cocos WebSocketServerConnection：OPEN=2，CLOSED=4。
+            const connection = { readyState: 2,
                 send: (data, cb) => socket.write(frame(1, data), error => cb?.(error?.message)),
-                close: () => { connection.readyState = 3; socket.destroy(); },
+                close: () => { connection.readyState = 4; socket.destroy(); },
             };
             let pending = Buffer.alloc(0);
             socket.on('data', chunk => {
@@ -41,7 +42,7 @@ class LoopbackServer {
                 }
             });
             socket.on('error', error => connection.onerror?.(error.message));
-            socket.on('close', () => { connection.readyState = 3; this.sockets.delete(socket); connection.onclose?.(); });
+            socket.on('close', () => { connection.readyState = 4; this.sockets.delete(socket); connection.onclose?.(); });
             this.onconnection?.(connection);
         });
         this.http.once('error', error => callback(error.message));

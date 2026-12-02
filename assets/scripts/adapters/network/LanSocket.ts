@@ -16,6 +16,8 @@ interface NativeServer {
     onclose: (error?: string) => void;
 }
 type NativeServerConstructor = new () => NativeServer;
+// Cocos 3.8.8 的 WebSocketServerConnection::OPEN 与客户端 WebSocket.OPEN 的值不同。
+const nativeConnectionOpen = 2;
 function serverConstructor(): NativeServerConstructor | undefined {
     return (globalThis as typeof globalThis & { WebSocketServer?: NativeServerConstructor }).WebSocketServer;
 }
@@ -26,8 +28,11 @@ export class LanSocketServer {
     private server?: NativeServer;
     private readonly peers = new Set<LanPeer>();
     private closed = false;
+    private listening = false;
+    private finishListen?: (error?: Error) => void;
     constructor(private readonly port: number = lanSettings.port) {}
     async listen(accept: (peer: LanPeer) => void, failed: (reason: string) => void): Promise<void> {
+        if (this.closed || this.server) throw new Error('房间服务无法再次启动');
         const Server = serverConstructor();
         if (!Server) throw new Error('此预览不能创建房间。请使用启用附近联机的 Android 版本。');
         const server = new Server(); this.server = server;
@@ -35,7 +40,7 @@ export class LanSocketServer {
             if (this.closed) { connection.close(); return; }
             const peer: LanPeer = {
                 send: data => {
-                    if (connection.readyState !== 1) throw new Error('连接已关闭');
+                    if (connection.readyState !== nativeConnectionOpen) throw new Error('连接已关闭或尚未就绪');
                     connection.send(data, error => { if (error) { peer.onClose?.(); connection.close(); } });
                 },
                 close: () => { this.peers.delete(peer); connection.close(); },
@@ -47,20 +52,39 @@ export class LanSocketServer {
         };
         server.onclose = () => { if (!this.closed) { this.close(); failed('房间服务已停止'); } };
         await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => { this.close(); reject(new Error('创建房间超时，请重试')); }, lanSettings.handshakeSeconds * 1000);
-            server.listen(this.port, error => {
+            const timer = setTimeout(() => this.stop(new Error('创建房间超时，请重试')), lanSettings.handshakeSeconds * 1000);
+            this.finishListen = error => {
                 clearTimeout(timer);
-                if (this.closed) { reject(new Error('房间已取消')); return; }
-                if (error) { this.close(); reject(new Error(`创建房间失败，端口可能被占用：${error}`)); }
-                else resolve();
-            });
+                this.finishListen = undefined;
+                if (error) reject(error); else resolve();
+            };
+            try {
+                server.listen(this.port, error => {
+                    if (error) {
+                        this.server = undefined;
+                        this.stop(new Error(`创建房间失败，端口可能被占用（${error}）`));
+                    } else if (this.closed) {
+                        // 原生线程开始监听前调用 close 可能无效，等迟到的成功回调释放端口。
+                        server.close(); this.server = undefined;
+                    } else {
+                        this.listening = true;
+                        this.finishListen?.();
+                    }
+                });
+            } catch (error) {
+                this.server = undefined;
+                this.stop(error instanceof Error ? error : new Error(String(error)));
+            }
         });
     }
-    close(): void {
+    close(): void { this.stop(new Error('房间已取消')); }
+    private stop(error: Error): void {
         if (this.closed) return;
         this.closed = true;
-        for (const peer of [...this.peers]) peer.close();
-        this.peers.clear(); this.server?.close(); this.server = undefined;
+        this.finishListen?.(error);
+        for (const peer of Array.from(this.peers)) peer.close();
+        this.peers.clear();
+        if (this.listening) { this.server?.close(); this.server = undefined; }
     }
 }
 

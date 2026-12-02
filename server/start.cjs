@@ -3,7 +3,11 @@ const { spawnSync } = require('node:child_process');
 
 async function main() {
     const root = path.resolve(__dirname, '..');
-    const compiler = require.resolve('typescript/bin/tsc', { paths: [__dirname, root] });
+    let compiler;
+    try { compiler = require.resolve('typescript/bin/tsc', { paths: [__dirname, root] }); }
+    catch (error) {
+        throw new Error('缺少 TypeScript。请先在项目根目录执行 npm --prefix server ci --ignore-scripts --no-audit --no-fund。', { cause: error });
+    }
     const result = spawnSync(process.execPath, [compiler, '--project', path.join(root, 'tsconfig.server.json')], { stdio: 'inherit', cwd: root });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error('服务端核心编译失败');

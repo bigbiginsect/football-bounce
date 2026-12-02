@@ -81,7 +81,7 @@ test('真实WebSocket回环贯通原生形状服务端、双方准备、权威�
     client.close(); await waitFor(() => hostEnded === 1);
     assert.equal(clientEnded, 1);
 });
-test('原生服务端事件转换、发送失败、关闭清理及取消监听回调', async () => {
+test('Cocos 原生服务端按自身状态发送，关闭时清理连接', async () => {
     let native, peer, failure;
     class Server {
         constructor() { native = this; }
@@ -96,11 +96,29 @@ test('原生服务端事件转换、发送失败、关闭清理及取消监听�
     native.onconnection(connection);
     let received, closed = 0; peer.onMessage = data => received = data; peer.onClose = () => closed++;
     connection.onmessage('hello'); assert.equal(received, 'hello');
-    peer.send('state'); assert.equal(connection.sent, 'state');
-    connection.readyState = 3; assert.throws(() => peer.send('bad'), /关闭/);
+    assert.throws(() => peer.send('connecting'), /尚未就绪/);
+    connection.readyState = 2; peer.send('state'); assert.equal(connection.sent, 'state');
+    connection.readyState = 4; assert.throws(() => peer.send('closed'), /关闭/);
     server.close(); assert.equal(connection.closed, true); assert.equal(native.stopped, true);
     assert.equal(closed, 1); assert.equal(failure, undefined);
     const late = { close() { this.closed = true; } }; native.onconnection(late); assert.equal(late.closed, true);
+});
+test('取消附近建房立即结束等待，原生监听就绪后仍释放端口', async () => {
+    let native;
+    class Server {
+        constructor() { native = this; }
+        listen(_port, callback) { this.ready = callback; }
+        close() { this.closeCount = (this.closeCount ?? 0) + 1; this.onclose?.(); }
+    }
+    const a = adapter({ WebSocketServer: Server });
+    const server = new a.LanSocketServer();
+    const listening = server.listen(() => assert.fail('取消后不能接收客人'), reason => assert.fail(reason));
+    server.close();
+    await assert.rejects(listening, /房间已取消/);
+    assert.equal(native.closeCount, undefined);
+    native.ready();
+    server.close();
+    assert.equal(native.closeCount, 1);
 });
 test('远程地址支持域名、IPv6、wss及代理路径，拒绝混入凭据或无效端口', async () => {
     let socket;
