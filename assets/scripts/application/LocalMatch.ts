@@ -226,12 +226,11 @@ export class LocalMatch {
     }
 
     private otherOperator(operatorId: string): string {
-        const owners = [...new Set(this.state.players.map(player => player.ownerId))];
-        return owners.find(owner => owner !== operatorId) ?? operatorId;
+        return this.state.players.find(player => player.ownerId !== operatorId)?.ownerId ?? operatorId;
     }
 
     private finishMatch(): void {
-        const owners = [...new Set(this.state.players.map(player => player.ownerId))];
+        const owners = Array.from(new Set(this.state.players.map(player => player.ownerId)));
         const first = owners[0]; const second = owners[1];
         const firstScore = this.state.score[first] ?? 0; const secondScore = this.state.score[second] ?? 0;
         const winnerId = firstScore === secondScore ? null : firstScore > secondScore ? first : second;

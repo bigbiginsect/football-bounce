@@ -7,6 +7,15 @@ const ts = require('typescript');
 
 // 加载真实表现层代码，只替换引擎边界，覆盖以前纯规则测试没有走到的事件处理链。
 const cache = new Map();
+class MenuSocket {
+  static latest;
+  readyState = 0;
+  bufferedAmount = 0;
+  constructor() { MenuSocket.latest = this; }
+  close() { this.readyState = 3; }
+  send(data) { this.sent = JSON.parse(data); }
+  open() { this.readyState = 1; this.onopen(); }
+}
 class Vec3 { constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; } }
 class Color {
   constructor(r = 255, g = 255, b = 255, a = 255) { this.r = r; this.g = g; this.b = b; this.a = a; }
@@ -32,10 +41,12 @@ function load(relative) {
     if (name.startsWith('.')) return load(path.resolve(path.dirname(filename), name + '.ts'));
     throw new Error(`Unexpected import ${name}`);
   };
-  vm.runInNewContext(source, { exports, require: requireLocal, console }, { filename });
+  vm.runInNewContext(source, { exports, require: requireLocal, console, setTimeout, clearTimeout, WebSocket: MenuSocket }, { filename });
   return exports;
 }
 const { Boot } = load('assets/scripts/presentation/Boot.ts');
+const { LanController } = load('assets/scripts/presentation/LanController.ts');
+const { LanMenuView } = load('assets/scripts/presentation/LanMenuView.ts');
 const { PrototypeView } = load('assets/scripts/presentation/PrototypeView.ts');
 const { LineupView } = load('assets/scripts/presentation/LineupView.ts');
 const { PlayerInfoView } = load('assets/scripts/presentation/PlayerInfoView.ts');
@@ -52,6 +63,53 @@ const { parsePlayerCatalog, playerGameplayValues, getPlayerTemplate } =
   load('assets/scripts/core/PlayerCatalog.ts');
 const config = freezeConfig(prototypeConfig);
 const catalog = parsePlayerCatalog(require('../assets/resources/config/players.json'));
+
+test('联机输入框宿主保留 EditBox 的 Sprite，底色在文字之前的独立子节点绘制', t => {
+  class Graphics { roundRect() {} fill() {} }
+  class Label { static VerticalAlign = { CENTER: 1 }; }
+  class Sprite {}
+  class EditBox {
+    static InputFlag = { DEFAULT: 0, PASSWORD: 1 };
+    static InputMode = { SINGLE_LINE: 0 };
+  }
+  Object.assign(cc, { Graphics, Label, EditBox });
+  t.after(() => { delete cc.Graphics; delete cc.Label; delete cc.EditBox; });
+
+  const view = Object.create(LanMenuView.prototype);
+  view.root = { children: [] };
+  view.node = (parent, name) => {
+    const node = {
+      name, children: [], components: new Map(),
+      addComponent(Type) {
+        const component = new Type();
+        component.node = this;
+        this.components.set(Type, component);
+        return component;
+      },
+      set active(enabled) {
+        if (enabled && this.components.has(EditBox)) this.addComponent(Sprite);
+      },
+    };
+    parent.children.push(node);
+    return node;
+  };
+
+  for (const [name, length, flag] of [
+    ['HostAddress', 22, EditBox.InputFlag.DEFAULT],
+    ['AccessKey', 128, EditBox.InputFlag.PASSWORD],
+  ]) {
+    const field = view.edit(name, 0, '请输入', length, flag);
+    assert.ok(field.node.components.has(Sprite));
+    assert.ok(!field.node.components.has(Graphics));
+    assert.deepEqual(field.node.children.map(child => child.name), ['Background', 'Value', 'Placeholder']);
+    assert.ok(field.node.children[0].components.has(Graphics));
+    assert.equal(field.textLabel.node, field.node.children[1]);
+    assert.equal(field.placeholderLabel.node, field.node.children[2]);
+    assert.equal(field.inputFlag, flag);
+    assert.equal(field.maxLength, length);
+  }
+});
+
 function lineupGestureFixture() {
   const view = Object.create(LineupView.prototype);
   const editor = new LineupEditor(catalog, config);
@@ -312,6 +370,70 @@ test('运动中按下不延迟发射，第二触点不能结束当前拖动', ()
   boot.endTouch(event(0, -3)); boot.beginTouch(event());
   assert.equal(boot.gesture.preview(), null);
   assert.equal(boot.match.getAcceptedCommands().length, 1);
+});
+test('联机客端只提交本方命令、不本地模拟，房间等待选人时仍推进心跳', () => {
+  const { boot, event } = setup();
+  const initial = { ...createStandardMatchState('lan-input', config, 5, catalog), activeOperatorId: 'blue' };
+  boot.match = undefined; boot.remoteState = initial;
+  boot.remoteStatus = { reason: 'ready', seconds: 0, droppedSeconds: 0 };
+  let commands = [], ticks = 0, interrupts = 0;
+  boot.lan = { isNetwork: true, side: 'red', launch: c => { commands.push(c); return { ok: true }; },
+    tick: dt => ticks += dt, interrupt: () => interrupts++ };
+  boot.beginTouch(event()); assert.equal(boot.gesture.preview(), null);
+  boot.remoteState = { ...initial, activeOperatorId: 'red' };
+  const player = initial.players.find(p => p.ownerId === 'red');
+  boot.beginTouch(event(player.position.x, player.position.y));
+  boot.endTouch(event(player.position.x, player.position.y - 0.5));
+  assert.equal(commands.length, 1); assert.equal(commands[0].operatorId, 'red');
+  const before = JSON.stringify(boot.remoteState); boot.update(0.1);
+  assert.equal(JSON.stringify(boot.remoteState), before);
+  assert.equal(boot.match, undefined); assert.equal(ticks, 0.1);
+  boot.lineupView = { update() {}, touchCancel() {} }; boot.update(0.2);
+  assert.ok(Math.abs(ticks - 0.3) < 1e-9);
+  boot.hide(); assert.equal(interrupts, 1);
+});
+test('远程菜单空加入码不能创建房间，连接口令校验可见，蓝方身份取自服务分配', () => {
+  const messages = [], requests = [];
+  const controller = new LanController(undefined, config, catalog, { seed: 1, randomState: 1, values: {} }, {});
+  controller.menu = { setMessage: message => messages.push(message) };
+  controller.joinRoom = (address, remote) => requests.push({ address, remote });
+  controller.requestRemote('wss://example.com', 'test-key-12345678', 'Join', '');
+  assert.equal(requests.length, 0); assert.match(messages.at(-1), /房间码/);
+  controller.requestRemote('wss://example.com', 'short', 'Create', '');
+  assert.equal(requests.length, 0); assert.match(messages.at(-1), /口令/);
+  controller.requestRemote('wss://example.com', 'test-key-12345678', 'Create', '');
+  assert.equal(requests[0].remote.action, 'Create');
+  controller.client = { side: 'blue' }; assert.equal(controller.side, 'blue');
+});
+test('附近地址和远程握手失败后保留当前表单，取消连接后忽略迟到的成功事件', async () => {
+  const conditions = { seed: 1, randomState: 1, values: {} };
+  const controller = new LanController(undefined, config, catalog, conditions, {});
+  const menu = {
+    setBusy(message, cancel) { this.message = message; this.cancel = cancel; },
+    restore(message) { this.message = message; this.cancel = undefined; },
+  };
+  controller.menu = menu;
+  await controller.joinRoom('invalid');
+  assert.match(menu.message, /房主的 IPv4/);
+  assert.equal(controller.menu, menu);
+
+  const remote = { action: 'Join', accessKey: 'test-key-12345678', roomCode: 'ABC123' };
+  const first = controller.joinRoom('wss://example.com', remote);
+  const firstSocket = MenuSocket.latest;
+  firstSocket.open(); await first;
+  assert.equal(firstSocket.sent.roomCode, remote.roomCode);
+  firstSocket.onmessage({ data: JSON.stringify({ type: 'Ended', reason: '连接口令错误' }) });
+  assert.equal(menu.message, '连接口令错误');
+  assert.equal(controller.menu, menu);
+  assert.equal(controller.isNetwork, false);
+
+  const retry = controller.joinRoom('wss://example.com', remote);
+  const secondSocket = MenuSocket.latest;
+  menu.cancel(); await retry;
+  secondSocket.open();
+  assert.equal(secondSocket.readyState, 3);
+  assert.equal(menu.message, '已取消连接');
+  assert.equal(controller.isNetwork, false);
 });
 test('触点转换使用渲染相机，适应视口偏移和不同缩放', () => {
   for (const scale of [0.5, 1, 1.5]) {
