@@ -2,7 +2,7 @@
 
 启动先显示模式菜单。选择“同机双人”进入蓝红两队选人流程。附近模式使用手机房主，另一台手机填写房主地址加入，各自配置自己的队伍。已完成 Creator 导入与真实 WebSocket 回环，Android 双机测试待验收。详见 [附近联机试玩](lan-playtest.md)。
 
-“远程联机 · 连接电脑服务”由电脑运行 `node server/start.cjs`。先用 `npm --prefix server ci --ignore-scripts --no-audit --no-fund` 安装服务依赖。手机填写 ws/wss 地址和连接口令，一方创建房间，另一方用房间码加入。电脑用共享 LocalMatch 和 Box2D 权威模拟。电脑服务已在本机真实启动并通过双客户端对局，Android 跨网验收仍待完成。详见 [远程试玩](remote-playtest.md)。
+“远程联机 · 连接电脑服务”由电脑运行 `node server/start.cjs`。先用 `npm --prefix server ci --ignore-scripts --no-audit --no-fund` 安装服务依赖。手机填写可信的 `wss://` 入口和连接口令，一方创建房间，另一方用房间码加入。电脑用共享 LocalMatch 和 Box2D 权威模拟。Android 跨网验收仍待完成。详见 [远程试玩](remote-playtest.md)。
 
 引擎固定为 Cocos Creator 3.8.8。通过 Dashboard 导入本仓库根目录，不能再创建同名子目录。启动场景为 `assets/scenes/Boot.scene`，双击打开后，在顶部预览平台选择 **Preview In Editor（编辑器内）**，点击运行。当前首先出现蓝队统一选人页面：上方三个阵型及五名首发，下方仅显示候补仓库，采用四列竖卡，仅展示头像、姓名和能力档颜色。上滑连续浏览全部候补、下滑返回球场；普通滑动不换人。按住球员约 0.2 秒后拖动，拖到首发位置松手替换，原球员自动回仓；长按首发拖到另一首发位置交换。仓库深处抓人后靠近视口顶部，检查页面自动滚回球场、头像保持跟手、落点正确。切换阵型只改站位，标题和确认操作固定；轻点首发或候补查看信息，关闭后保留滚动位置；检查能力档颜色、长姓名、俏皮话和技能说明无重叠或越界。取消和第二触点不修改名单。确认蓝队后为红队重复操作，双方确认后进入 3 分钟对局。检查不同精度的三层无箭头瞄准线长度、不同力量的力度盘上限；首次开球直接入门应提示“开球违例”、比分不变、双方复位并换边开球，正常开球结束后的进球仍应计分。最后检查比分、比赛/回合时间、重新开始和赛后“调整阵容”。检查控制台无新增脚本错误，停止并再次运行。普通场景编辑视图不能代替实际运行。阶段 1 回归见 [试玩与调参](stage1-playtest.md)，阶段 2 规则与验收状态见 [需求与差距](../worklogs/2026-09-22-stage2-local-match/requirement-gap.md)。外部浏览器为可选调试方式。
 
@@ -46,7 +46,7 @@ PowerShell 使用 `npm.cmd` 无需修改执行策略。若旧终端找不到 Nod
 
 资源及目录的 `.meta` 由 Creator 生成，移动资源时同步移动，避免 UUID 丢失。`library/`、`temp/`、`profiles/`、依赖、日志和包产物不入库；`native/`、`build-templates/` 不整体忽略，后续定制文件按需维护。不要提交签名密钥。
 
-Android 工具链、首次试包与真机验收按 [路线图](../ROADMAP.md) 支线执行，本机不安装。浏览器预览和核心测试不能关闭 Android 交付或双机局域网验收。
+本机 Android 工具链在 `build/android-toolchain/`。2026-12-04 用户确认 1.4 ARM64 试玩包可在 vivo X100s（Android 14、OriginOS 4）上游玩，构建号为 5。工具版本、产物和真机反馈见 [1.4 迭代与试玩确认](../worklogs/2026-12-04-android-startup-diagnostics/b4.md)。完整本地对局和双机联机继续按 [路线图](../ROADMAP.md) 验收。
 
 ## 心理与半场技能试玩
 

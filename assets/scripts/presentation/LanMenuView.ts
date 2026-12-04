@@ -7,6 +7,7 @@ export class LanMenuView {
     readonly root: Node;
     private status?: Label;
     private address?: EditBox;
+    private accessKey?: EditBox;
     private readonly buttons: Node[] = [];
     private cancelButton?: Node;
     constructor(parent: Node, actions?: { local(): void; host(): void; join(address: string): void; remote?(): void }, message = '') {
@@ -29,9 +30,10 @@ export class LanMenuView {
         this.label('远程联机', 540, 42);
         this.label('两台手机可使用各自的网络', 475, 23);
         this.label('服务器地址', 405, 22);
-        const address = this.edit('ServerAddress', 340, 'ws://电脑地址:8766/football', 300);
+        const address = this.edit('ServerAddress', 340, 'wss://服务器域名/football', 300);
         this.label('连接口令 · 由电脑服务提供', 245, 22);
         const key = this.edit('AccessKey', 180, '输入电脑显示的连接口令', 128, EditBox.InputFlag.PASSWORD);
+        this.accessKey = key;
         this.label('房间码 · 加入时填写', 85, 22);
         const code = this.edit('RoomCode', 20, '6位房间码', 6);
         this.button('创建远程房间', -110, () => actions.create(address.string, key.string));
@@ -44,8 +46,8 @@ export class LanMenuView {
         const input = this.node(this.root, name, 600, 76, y);
         // EditBox 首次启用时根据输入模式创建输入控件，先配置单行和口令属性。
         input.active = false;
-        const g = input.addComponent(Graphics); g.fillColor = new Color(230, 240, 242);
-        g.roundRect(-300, -38, 600, 76, 12); g.fill();
+        // EditBox 会在宿主节点创建 Sprite，底色必须用独立节点的渲染实体。
+        const background = this.node(input, 'Background', 600, 76, 0);
         const value = this.node(input, 'Value', 570, 70, 0).addComponent(Label);
         value.color = new Color(20, 40, 50); value.fontSize = 26; value.verticalAlign = Label.VerticalAlign.CENTER;
         const placeholder = this.node(input, 'Placeholder', 570, 70, 0).addComponent(Label);
@@ -54,6 +56,8 @@ export class LanMenuView {
         const edit = input.addComponent(EditBox); edit.textLabel = value; edit.placeholderLabel = placeholder;
         edit.maxLength = maxLength; edit.inputMode = EditBox.InputMode.SINGLE_LINE; edit.inputFlag = inputFlag;
         input.active = true;
+        const g = background.addComponent(Graphics); g.fillColor = new Color(230, 240, 242);
+        g.roundRect(-300, -38, 600, 76, 12); g.fill();
         return edit;
     }
     showRoom(room: RoomStatus, side: LanSide, choose: () => void, leave: () => void): void {
@@ -87,7 +91,12 @@ export class LanMenuView {
         this.setMessage(message);
     }
     setMessage(message: string): void { if (this.status) this.status.string = message; }
-    dispose(): void { if (isValid(this.root, true)) this.root.destroy(); }
+    clearAccessKey(): void { if (this.accessKey && isValid(this.accessKey, true)) this.accessKey.string = ''; }
+    dispose(): void {
+        this.clearAccessKey();
+        this.accessKey = undefined;
+        if (isValid(this.root, true)) this.root.destroy();
+    }
     private node(parent: Node, name: string, width: number, height: number, y: number): Node {
         const node = new Node(name); node.layer = parent.layer; parent.addChild(node);
         node.addComponent(UITransform).setContentSize(width, height); node.setPosition(0, y); return node;

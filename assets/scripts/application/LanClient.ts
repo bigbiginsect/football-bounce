@@ -31,18 +31,22 @@ export class LanClient {
     private started = false;
     private assignedSide: LanSide = 'red';
     private readonly signature: string;
+    private readonly isRemote: boolean;
     constructor(private readonly peer: LanPeer, private readonly config: PrototypeConfig,
         private readonly catalog: PlayerCatalog, private readonly hooks: LanClientHooks,
-        private readonly remote?: RemoteRequest) {
+        private remoteRequest?: RemoteRequest) {
         this.signature = lanSignature(config, catalog);
+        this.isRemote = Boolean(remoteRequest);
         peer.onMessage = data => this.receive(data);
-        peer.onClose = () => this.close(this.remote ? '服务器连接已断开，本场已中止' : '房主已断开，本场已中止');
+        peer.onClose = () => this.close(this.isRemote ? '服务器连接已断开，本场已中止' : '房主已断开，本场已中止');
     }
     /** 组合层先保存实例再启动，发送失败的同步回调也能正确清理实例。 */
     start(): void {
         if (this.started || this.closed) return;
         this.started = true;
-        this.send(this.remote ? { type: 'RemoteHello', signature: this.signature, ...this.remote }
+        const remoteRequest = this.remoteRequest;
+        this.remoteRequest = undefined;
+        this.send(remoteRequest ? { type: 'RemoteHello', signature: this.signature, ...remoteRequest }
             : { type: 'Hello', signature: this.signature });
     }
     get side(): LanSide { return this.assignedSide; }
@@ -57,7 +61,7 @@ export class LanClient {
             if (v.type !== 'Welcome' || v.signature !== this.signature || !validRoom(v.room)
                 || v.room.stage !== 'Selecting' || !validConditions(v.conditions, this.catalog)
                 || (v.side !== 'blue' && v.side !== 'red')
-                || (this.remote ? !validRemoteRoom(v.room) : v.side !== 'red' || v.room.kind !== undefined)) {
+                || (this.isRemote ? !validRemoteRoom(v.room) : v.side !== 'red' || v.room.kind !== undefined)) {
                 this.close('房间握手失败，请确认游戏版本一致'); return;
             }
             this.assignedSide = v.side;
@@ -126,6 +130,7 @@ export class LanClient {
     close(reason = '已退出房间'): void {
         if (this.closed) return;
         this.closed = true;
+        this.remoteRequest = undefined;
         try { this.peer.send(JSON.stringify({ type: 'Leave' })); } catch { /* 连接可能已关闭。 */ }
         this.peer.onClose = undefined; this.peer.onMessage = undefined; this.peer.close(); this.hooks.ended(reason);
     }

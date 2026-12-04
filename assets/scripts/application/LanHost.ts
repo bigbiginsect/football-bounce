@@ -37,7 +37,9 @@ export class LanHost {
         connected: this.welcomed, blueReady: Boolean(this.blue), redReady: Boolean(this.red) }; }
     attach(peer: LanPeer): void {
         if (this.closed || this.peer) {
-            try { peer.send(JSON.stringify({ type: 'Ended', reason: '房间已满或已关闭' })); } finally { peer.close(); }
+            try { peer.send(JSON.stringify({ type: 'Ended', reason: '房间已满或已关闭' })); }
+            catch { /* 多出的连接可能已断开。 */ }
+            peer.close();
             return;
         }
         this.peer = peer; this.idle = 0;
@@ -56,8 +58,9 @@ export class LanHost {
                 this.send({ type: 'Ended', reason: '游戏版本或配置不一致，请安装相同版本' });
                 this.dropPending(); return;
             }
+            const room = { ...this.getRoom(), connected: true };
+            if (!this.send({ type: 'Welcome', signature: this.signature, conditions: this.conditions, side: 'red', room })) return;
             this.welcomed = true; this.idle = 0;
-            this.send({ type: 'Welcome', signature: this.signature, conditions: this.conditions, side: 'red', room: this.getRoom() });
             this.notifyRoom(); return;
         }
         this.idle = 0;
@@ -131,10 +134,18 @@ export class LanHost {
         if (!this.closed) this.hooks.roomChanged(room);
     }
     private reject(reason: string, commandId = ''): void { this.send({ type: 'Rejected', reason, commandId }); }
-    private send(message: ServerMessage): void {
-        if (!this.welcomed && (message.type === 'Lobby' || message.type === 'Snapshot')) return;
-        try { this.peer?.send(JSON.stringify(message)); }
-        catch { this.close('连接发送失败，本场已中止'); }
+    private send(message: ServerMessage): boolean {
+        const peer = this.peer;
+        if (!peer || !this.welcomed && (message.type === 'Lobby' || message.type === 'Snapshot')) return false;
+        try { peer.send(JSON.stringify(message)); }
+        catch {
+            if (this.peer === peer) {
+                if (this.welcomed) this.close('连接发送失败，本场已中止');
+                else this.dropPending();
+            }
+            return false;
+        }
+        return this.peer === peer;
     }
     private dropPending(): void {
         const peer = this.peer; this.peer = undefined; this.welcomed = false; this.idle = 0;

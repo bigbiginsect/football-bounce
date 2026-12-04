@@ -102,12 +102,12 @@ export interface LanConnectAttempt { readonly result: Promise<LanPeer>; cancel()
 export function connectLan(input: string): LanConnectAttempt {
     return connectSocket(lanAddress(input), '无法连接房主，请检查热点、地址和游戏版本');
 }
-/** 远程允许域名、IPv6、穿透路径；禁止凭据/查询参数混入URL。 */
+/** 远程口令通过 TLS 发送，服务器地址中不携带凭据。 */
 export function remoteAddress(input: string): string {
     const value = input.trim();
-    const parts = /^(wss?):\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?(\/[^\s?#]*)?$/i.exec(value);
-    if (value.length > 300 || !parts) throw new Error('请输入完整 ws:// 或 wss:// 地址，不要包含账号、口令或查询参数');
-    const host = parts[2];
+    const parts = /^wss:\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?(\/[^\s?#]*)?$/i.exec(value);
+    if (value.length > 300 || !parts) throw new Error('请输入加密的 wss:// 服务器地址，口令填在下面的口令栏');
+    const [, host, port, path] = parts;
     if (host[0] === '[') {
         const ip = host.slice(1, -1); const halves = ip.split('::');
         const groups = halves.map(half => half ? half.split(':') : []);
@@ -117,8 +117,8 @@ export function remoteAddress(input: string): string {
     } else if (host.length > 253 || host.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
         || (/^[0-9.]+$/.test(host) && (host.split('.').length !== 4 || host.split('.').some(x => Number(x) > 255))))
         throw new Error('服务器域名或IP无效');
-    if (parts[3] && (Number(parts[3]) < 1 || Number(parts[3]) > 65535)) throw new Error('服务器端口无效');
-    return `${parts[1].toLowerCase()}://${host}${parts[3] ? `:${Number(parts[3])}` : ''}${parts[4] ?? '/football'}`;
+    if (port && (Number(port) < 1 || Number(port) > 65535)) throw new Error('服务器端口无效');
+    return `wss://${host}${port ? `:${Number(port)}` : ''}${path ?? '/football'}`;
 }
 export function connectRemote(input: string): LanConnectAttempt {
     return connectSocket(remoteAddress(input), '无法连接服务器，请检查地址、服务运行状态和公网入口');

@@ -2,6 +2,12 @@
 
 附近模式已通过本机真实 WebSocket 回环验证。Creator 3.8.8 已导入源码并生成联机资源 `.meta`。APK 和 Android 双手机验收在具备 Android 工具链的机器上进行。
 
+## 安装、兼容性与清理
+
+- 使用 ARM64 的 1.1 非调试测试包。已经装过 1.0 调试包的手机需先卸载旧包，再安装新包，两版使用不同签名。
+- 支持安装 Android APK 的 ARM64 vivo、荣耀和华为手机可先用同一份包。HarmonyOS 5 或更新版本的华为设备能否安装这份 APK，取决于兼容环境对该应用的支持。附近建房还要验证两台设备能在局域网互访。 [华为安装说明](https://consumer.huawei.com/cn/support/content/zh-cn16061787/)
+- 游戏数据使用系统提供的应用私有目录，应用禁用备份并排除设备迁移。常规卸载时系统清理应用私有目录，浏览器或聊天工具下载的 APK 副本可在原下载位置另行删除。 [Android 应用专属存储](https://developer.android.com/training/data-storage/app-specific)
+
 ## 使用步骤
 
 1. 两台手机安装同一次构建的APK。手机A在系统设置开启热点，手机B连接该热点；也可以两台连接同一个允许设备互访的Wi-Fi。

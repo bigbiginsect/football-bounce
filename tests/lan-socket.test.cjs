@@ -120,7 +120,7 @@ test('取消附近建房立即结束等待，原生监听就绪后仍释放端�
     server.close();
     assert.equal(native.closeCount, 1);
 });
-test('远程地址支持域名、IPv6、wss及代理路径，拒绝混入凭据或无效端口', async () => {
+test('远程地址要求 wss，支持域名、IPv6 及代理路径', async () => {
     let socket;
     class Socket {
         readyState = 1; bufferedAmount = 0;
@@ -130,11 +130,14 @@ test('远程地址支持域名、IPv6、wss及代理路径，拒绝混入凭据�
     }
     const a = adapter({ WebSocket: Socket });
     assert.equal(a.remoteAddress('wss://example.com'), 'wss://example.com/football');
-    assert.equal(a.remoteAddress('ws://[2001:db8::1]:8766/football'), 'ws://[2001:db8::1]:8766/football');
+    assert.equal(a.remoteAddress('WSS://[2001:db8::1]:8766/football'), 'wss://[2001:db8::1]:8766/football');
     assert.equal(a.remoteAddress('wss://example.com/proxy/game'), 'wss://example.com/proxy/game');
-    for (const invalid of ['http://example.com', 'ws://user:key@example.com', 'wss://example.com?key=secret',
-        'ws://host:0', 'ws://host:65536', 'ws://[1::2::3]', 'ws://[1234]', 'ws://999.1.1.1', 'ws://bad..host'])
+    for (const invalid of ['http://example.com', 'wss://user:key@example.com', 'wss://example.com?key=secret',
+        'wss://host:0', 'wss://host:65536', 'wss://[1::2::3]', 'wss://[1234]', 'wss://999.1.1.1', 'wss://bad..host'])
         assert.throws(() => a.remoteAddress(invalid));
+    for (const plaintext of ['ws://example.com/football', 'ws://127.0.0.1:8766/football', 'WS://[::1]'])
+        assert.throws(() => a.connectRemote(plaintext), /加密的 wss/);
+    assert.equal(socket, undefined);
     const attempt = a.connectRemote('wss://example.com/proxy/game'); socket.onopen(); const peer = await attempt.result;
     assert.equal(socket.url, 'wss://example.com/proxy/game');
     let received; peer.onMessage = data => received = data; socket.onmessage({ data: 'snapshot' });

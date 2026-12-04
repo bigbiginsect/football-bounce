@@ -8,7 +8,7 @@
 - 核心循环：固定局时 → 双方轮流拖动己方球员确定方向与力度 → 松手发射 → 物理运动结束 → 结算进球、比分及下一回合 → 时间结束后按比分判定结果。
 - 球员是主要可扩展数据资产：稳定 ID、重量、力度、精度（辅助瞄准线长度）。属性及映射公式配置化；warehouse 当前开发为22人目录，在既有五类技能上增加齐祖/甜菜两类半场技能，并启用心理概率与启动状态。状态只在启动时抽取一次，重量/心理不受加成；新参数及试玩状态见 [本批需求](worklogs/2026-10-22-player-condition-auras/requirement-gap.md)。新增效果仍需独立确定规则和验证。
 - 最终交付：可下载安装的 Android `.apk`，支持两台Android手机附近局域网对战，并按2026-11-09新增要求支持通过电脑服务进行异网远程对战。本地可玩或服务代码存在不代表最终交付完成。
-- 附近联机用手机房主，远程联机由 Node 电脑服务统一模拟和判分，两台手机经 ws/wss 入口及口令使用房间码配对。2026-12-02 已修复附近模式原生握手，并通过两种模式的本机真实 WebSocket 验证。两种模式均待 Android 实际验收，电脑公网可达配置仍待验证。不提前实现账号、匹配、商城或自动发现。见 [联机集成记录](worklogs/2026-12-02-multiplayer-integration/b1.md)。
+- 附近联机用手机房主，远程联机由 Node 电脑服务统一模拟和判分，两台手机经 `wss://` 入口及口令使用房间码配对。远程页面退出或切后台清空口令输入。2026-12-02 已修复附近模式原生握手，两种模式均通过本机真实 WebSocket 验证。两种模式均待 Android 实际验收，电脑公网可达配置仍待验证。不提前实现账号、匹配、商城或自动发现。见 [联机集成记录](worklogs/2026-12-02-multiplayer-integration/b1.md) 与 [远程试玩说明](docs/remote-playtest.md)。
 - 已确定竖屏、拖动方向与发射方向相反，球场采用标准足球场比例（按长:宽 = 105:68 落实）；阶段 1 已于 2026-09-21 经用户试玩确认关闭（[验收结论](worklogs/2026-09-20-stage1-launch-physics/requirement-gap.md)），物理手感沿用 stage1-003 基线。阶段 2 已于 2026-09-23 经用户试玩确认关闭，stage2-001 为当前交付基线：标准模式 3 分钟、每队 5 人、规则层按种子随机先手、20 秒瞄准超时换手、比赛计时覆盖瞄准与运动、运动中到时待本次结算、平局不加时、皮球整体越过门柱间门线才进球、进球后复位且失球方行动、重开新比赛并重新随机。阶段 3 已加入 `2-1-2`、`2-2-1`、`1-2-2` 三个赛前阵型，并于 2026-09-28 按用户要求增加开球直接入门违例：不计分、全体复位且换边开球；开球正常结束后才解除限制。详见 [本批需求](worklogs/2026-09-28-kickoff-aim-formation-focus/requirement-gap.md)。2026-10-09 按用户确认方案将阵容与仓库统一为连续纵向滚动页面，仓库仅显示候补、长按拖动换人和交换，移除左右切页、抽屉覆盖、阵型聚焦及按钮上场；用户自行试玩反馈其他交互无问题，长按等待按反馈由 0.3 秒缩短至 0.2 秒，见 [统一选人需求](worklogs/2026-10-09-unified-lineup-scroll/requirement-gap.md)。临时参数须标明假设且可配置，不把假设写成既定需求。
 
 ## 2. Command / GameState 边界
@@ -31,17 +31,17 @@
 | 工作目录 | 2026-10-22 当前仓库为 `D:\GameProjects\football-bounce-git`；Creator 3.8.8 正式 Empty(2D) 工程，启动场景 `assets/scenes/Boot.scene`，分层脚本与项目测试已建立；功能分支日志中的 `D:\tantanle` 是历史环境 |
 | 系统与终端 | Windows，系统版本 `10.0.22631`；PowerShell `7.6.6` |
 | Git | `2.51.1.windows.1`，位于 `D:\Git\cmd\git.exe` |
-| Creator | 2026-12-02 受限环境中直接启动仍以 `-2147483645` 退出。在常规 Windows 会话使用已安装的 3.8.8 成功导入联机脚本，并以 `--project` 和 `--build` 生成 `build/web-mobile`。当前 Android 打包待验 |
+| Creator | 2026-12-04 受限环境中直接启动仍以 `-2147483645` 退出。在常规 Windows 会话使用已安装的 3.8.8，以 `--project` 和 `--build` 生成 Android 和 Web 构建 |
 | Dashboard | 2026-09-28 开始菜单登记路径为 `E:\program files\cocs\CocosDashboard\CocosDashboard.exe` |
 | Node.js / npm | 2026-12-02 使用随附 Node `24.22.3` 和临时运行的 npm `11.6.2` 生成并复现服务依赖锁。PATH 未找到 `npm.cmd`，日常终端环境项继续跟踪。全量 165 项通过，包含两种模式真实 TCP/WebSocket 回环。电脑普通启动、本机联机自检及 Box2D `1.0.2` 验证通过 |
-| 运行预览 | 历史版本的 Creator 编辑器内预览已实测通过。2026-12-02 在浏览器实际运行 Creator Web 构建，验证模式入口、远程建房和同步开局、断线、同机发射及换手。Android 原生运行仍待实机验证 |
-| Android 工具链 | 2026-09-20 用户明确延期，本机不补齐 JDK、SDK/NDK、Gradle、adb 或 Android 模拟器 |
+| 运行预览 | 历史版本的 Creator 编辑器内预览已实测通过。2026-12-02 在浏览器实际运行 Creator Web 构建，验证模式入口、远程建房和同步开局、断线、同机发射及换手。2026-12-04 复测 1.4 Web 联机输入框，用户确认 vivo X100s 上的 Android 1.4 已可玩 |
+| Android 工具链 | 项目 `build/android-toolchain/` 内使用 Creator 3.8.8、JDK 17、SDK 36、NDK r28c、CMake 3.22.1 和 Gradle 8.11.1 生成并校验 ARM64 APK。2026-12-04 用户确认 1.4 在 vivo X100s（Android 14、OriginOS 4）上已可玩。完整本地对局和双机待逐项验收。见 [首次打包记录](worklogs/2026-12-03-first-android-apk/b1.md) 和 [1.4 试玩确认](worklogs/2026-12-04-android-startup-diagnostics/b4.md) |
 
-- 本机日常开发验证使用 Creator 编辑器内运行预览及纯逻辑/模拟测试，外部浏览器为可选方式；Android 打包预计在其他机器完成，当前不作为本机开发前置条件。最终 APK 与双机联机交付标准保留。工具安装见 [环境施工记录](worklogs/2026-09-20-dev-environment/b1.md)，工程、类型检查及 18 项核心测试证据见 [阶段 0 施工记录](worklogs/2026-09-20-stage0-foundation/b1.md)。
+- 本机日常开发验证使用 Creator 编辑器内运行预览及纯逻辑/模拟测试，外部浏览器为可选方式。Android 测试打包使用项目目录内的独立工具链，日常开发仍可直接用 Creator 预览。工具安装见 [环境施工记录](worklogs/2026-09-20-dev-environment/b1.md)，工程、类型检查及 18 项核心测试证据见 [阶段 0 施工记录](worklogs/2026-09-20-stage0-foundation/b1.md)。
 - 阶段 0 本机环境验收已关闭，临时 `env_requirement.md` 已删除；Android 延期事项继续由 ROADMAP 支线跟踪。后续环境补齐事项见根目录 `env_requirement.md`（如存在）。不能将“未找到”写成“全机未安装”；不能将安装包/目录存在写成构建已通过。
 - 工程已从 **3.8.8 的正式 2D 模板**导入本仓库根目录，保留原有 Git 与文档；Dashboard 遇到已有目录自动创建的 `D:\tantanle_1` 仅为本次模板来源，不是开发目录。项目和资源 UUID 来自编辑器，不手工伪造。
 - 用 Creator 3.8.8 打开仓库根目录，等待导入完成，打开 `assets/scenes/Boot.scene` 后预览。阶段 0 工程重新打开、启动场景实际运行及重复启动已通过验收，见 [阶段 0 复验记录](worklogs/2026-09-20-stage0-foundation/b2.md)；后续每批仍需实际预览。普通场景编辑视图不能代替运行验证。Android 构建通过编辑器配置并验证后，才固化对应命令行参数与输出路径。
-- 项目依赖锁定 TypeScript **5.9.3**，使用 Node 内置测试，无额外测试框架。根目录运行 `npm.cmd ci --ignore-scripts --no-audit --no-fund`、`npm.cmd run typecheck`、`npm.cmd test`；`npm.cmd run check` 合并后两项。完整检查需 Creator 生成的声明，核心测试可脱离 Creator 运行。详见 [开发与验证](docs/development.md)。当前没有已验证的 APK 构建命令。
+- 项目依赖锁定 TypeScript **5.9.3**，使用 Node 内置测试，无额外测试框架。根目录运行 `npm.cmd ci --ignore-scripts --no-audit --no-fund`、`npm.cmd run typecheck`、`npm.cmd test`；`npm.cmd run check` 合并后两项。完整检查需 Creator 生成的声明，核心测试可脱离 Creator 运行。详见 [开发与验证](docs/development.md)。首次 APK 的生成和校验命令见 [首次打包记录](worklogs/2026-12-03-first-android-apk/b1.md)。
 - 日常检查：`git status --short`、`git diff --check`。PowerShell 启动编辑器可用：`& 'E:\program files\cocs\Creator\3.8.8\CocosCreator.exe'`，再从编辑器打开工程。
 - 先复用已有工具；需要新依赖时说明用途。不要擅自升级引擎或改动引擎安装目录；本机绝对路径不写进共享构建配置。
 

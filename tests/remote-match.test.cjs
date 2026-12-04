@@ -93,6 +93,29 @@ test('远程口令、版本、房间码、满房及服务容量明确拒绝且�
     red.client.close(); f.pump(); assert.match(blue.events.ended[0], /断开|退出/);
     assert.deepEqual(f.gateway.getStats(), { rooms: 0, connections: 0 });
 });
+test('远程红队欢迎消息发送失败后，同一房间可接收下一名客人并开局', () => {
+    const f = fixture(); const blue = f.connect();
+    blue.client.ready(selection); f.pump();
+    let closes = 0;
+    const peer = { send() { throw Error('closed'); }, close() { closes++; } };
+    f.gateway.attach(peer);
+    peer.onMessage(JSON.stringify({ type: 'RemoteHello', action: 'Join', roomCode: blue.code,
+        signature: lanSignature(config, catalog), accessKey }));
+    assert.equal(closes, 1);
+    assert.deepEqual(f.gateway.getStats(), { rooms: 1, connections: 1 });
+    f.pump();
+    assert.deepEqual(blue.events.ended, []);
+    assert.equal(blue.client.getRoom().blueReady, true);
+    assert.equal(blue.client.getRoom().connected, false);
+
+    const red = f.connect('Join', blue.code);
+    assert.equal(red.client.getRoom().roomId, blue.client.getRoom().roomId);
+    assert.equal(red.client.getRoom().blueReady, true);
+    red.client.ready(selection); f.pump();
+    assert.equal(red.client.getRoom().stage, 'Playing');
+    assert.deepEqual(blue.events.snapshots.at(-1), red.events.snapshots.at(-1));
+    f.gateway.close();
+});
 test('多房间断线与异常消息隔离，一间关闭不影响另一间继续比赛', () => {
     const f = fixture(); const a = f.connect(), b = f.connect('Join', a.code), c = f.connect(), d = f.connect('Join', c.code);
     for (const p of [a, b, c, d]) p.client.ready(selection); f.pump();

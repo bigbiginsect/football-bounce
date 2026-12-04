@@ -25,9 +25,9 @@ async function main() {
     }
     const server = createComputerServer({ ...deps, config });
     const address = await server.listen();
-    console.log(`足球弹弹乐电脑服务已启动：ws://<电脑可达地址>:${address.port}${config.path}`);
+    console.log(`足球弹弹乐电脑服务已启动，监听 ${config.host}:${address.port}${config.path}`);
     console.log(`连接口令：${config.accessKey}`);
-    console.log('两台手机使用同一服务器地址和口令；一方创建房间，再把房间码告诉另一方。');
+    console.log('两台手机通过同一 wss:// 入口连接，一方创建房间，再把房间码告诉另一方。');
     console.log('异地连接需要实际可达的公网地址或穿透入口。电脑需保持联网运行。按Ctrl+C停止。');
     const stop = () => server.close().catch(error => { console.error(error.message); process.exitCode = 1; });
     process.once('SIGINT', stop); process.once('SIGTERM', stop);

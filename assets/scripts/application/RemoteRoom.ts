@@ -41,14 +41,19 @@ export class RemoteRoom {
                 else peer.send(data);
                 if (message.type === 'Snapshot') this.sendBlue(message);
             },
-            close: () => peer.close(),
+            close: () => {
+                this.red = undefined;
+                peer.onMessage = undefined;
+                peer.onClose = undefined;
+                peer.close();
+            },
         };
         peer.onMessage = data => { if (!this.closed) proxy.onMessage?.(data); };
         peer.onClose = () => proxy.onClose?.();
         this.host.attach(proxy);
-        // Gateway已校验远程首包；内部沿用LanHost握手，后续身份仍只绑定红连接。
+        // Gateway 已校验远程首包，红方握手响应及清理由 LanHost 负责。
         proxy.onMessage?.(JSON.stringify({ type: 'Hello', signature: this.host.signature }));
-        return !this.closed;
+        return true;
     }
     private receiveBlue(data: unknown): void {
         if (this.closed) return;
@@ -88,6 +93,5 @@ export class RemoteRoom {
         try { this.blue.send(JSON.stringify({ type: 'Ended', reason })); } catch { /* 连接可能已断开。 */ }
         this.host.close(reason); // 同时通知红方并触发Gateway的唯一清理回调。
         this.blue.close();
-        if (this.red) { this.red.onClose = undefined; this.red.onMessage = undefined; }
     }
 }

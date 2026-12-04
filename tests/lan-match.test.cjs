@@ -136,6 +136,9 @@ test('旧快照与旧轮次不覆盖最新状态，非法快照导致明确中�
 test('版本不一致、第二客人、握手超时不会占据合法席位', () => {
     const s = setup(); const other = pair(); s.host.attach(other.a); other.pump();
     assert.match(JSON.parse(other.sent.host[0]).reason, /已满/);
+    let failedExtraClosed = 0;
+    s.host.attach({ send() { throw Error('closed'); }, close() { failedExtraClosed++; } });
+    assert.equal(failedExtraClosed, 1);
     assert.equal(s.host.getRoom().connected, true);
     const configChanged = freezeConfig({ ...config, maxSpeed: config.maxSpeed - 1 });
     assert.notEqual(lanSignature(config, catalog), lanSignature(configChanged, catalog));
@@ -147,6 +150,39 @@ test('版本不一致、第二客人、握手超时不会占据合法席位', ()
     const pending = pair(); host.attach(pending.a); host.tick(9); pending.pump();
     const valid = pair(); host.attach(valid.a); valid.b.send(JSON.stringify({ type: 'Hello', signature: lanSignature(config, catalog) })); valid.pump();
     assert.equal(host.getRoom().connected, true);
+});
+test('附近握手响应发送失败时保留房间和蓝队准备状态', () => {
+    const ended = [];
+    const host = new LanHost('waiting-room', config, catalog, createPlayerConditions(catalog, 1), {
+        createMatch: (lineups, id, conditions) => new LocalMatch(
+            createStandardMatchState(id, config, 5, catalog, lineups, conditions), undefined, config), roomChanged() {},
+        ended: reason => ended.push(reason), ballAngle: () => 0,
+    });
+    assert.equal(host.readyBlue(selection), true);
+    const hello = JSON.stringify({ type: 'Hello', signature: host.signature });
+    for (const message of ['{', '{"type":"Hello","signature":"old"}', hello]) {
+        let closes = 0;
+        const peer = { send() { throw Error('closed'); }, close() { closes++; } };
+        host.attach(peer);
+        assert.equal(typeof peer.onMessage, 'function');
+        peer.onMessage(message);
+        assert.equal(closes, 1);
+        assert.equal(peer.onClose, undefined);
+        assert.equal(host.getRoom().connected, false);
+        assert.deepEqual(ended, []);
+    }
+    const next = pair(); host.attach(next.a); next.b.send(hello); next.pump();
+    const welcome = JSON.parse(next.sent.host[0]);
+    assert.equal(welcome.type, 'Welcome');
+    assert.equal(welcome.room.roomId, 'waiting-room');
+    assert.equal(welcome.room.blueReady, true);
+    assert.equal(welcome.room.connected, true);
+    next.b.send(JSON.stringify({ type: 'Ready', round: 1, selection })); next.pump();
+    assert.equal(host.getRoom().stage, 'Playing');
+    assert.equal(JSON.parse(next.sent.host.at(-1)).state.matchId, 'waiting-room-1');
+    next.a.send = () => { throw Error('closed'); };
+    next.b.send('{"type":"Ping"}'); next.pump();
+    assert.match(ended[0], /发送失败/);
 });
 test('心跳中断、主动离开均中止房间，迟到消息不能恢复或改比分', () => {
     const s = setup(); s.ready(); const before = s.match.getSnapshot();

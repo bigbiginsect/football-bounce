@@ -141,7 +141,10 @@ export class LanController {
     }
     rematch(): void { if (this.host) this.host.rematch(); else this.client?.rematch(); }
     tick(seconds: number): void { this.host?.tick(seconds); this.client?.tick(seconds); }
-    interrupt(): void { if (this.isNetwork) this.end('游戏切到后台，房间已关闭，请重新连接'); }
+    interrupt(): void {
+        this.menu?.clearAccessKey();
+        if (this.isNetwork) this.end('游戏切到后台，房间已关闭，请重新连接');
+    }
     private end(reason: string): void {
         if (this.closing || this.disposed) return;
         if (this.room) this.openMenu(reason);

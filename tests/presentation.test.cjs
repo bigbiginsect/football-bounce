@@ -46,6 +46,7 @@ function load(relative) {
 }
 const { Boot } = load('assets/scripts/presentation/Boot.ts');
 const { LanController } = load('assets/scripts/presentation/LanController.ts');
+const { LanMenuView } = load('assets/scripts/presentation/LanMenuView.ts');
 const { PrototypeView } = load('assets/scripts/presentation/PrototypeView.ts');
 const { LineupView } = load('assets/scripts/presentation/LineupView.ts');
 const { PlayerInfoView } = load('assets/scripts/presentation/PlayerInfoView.ts');
@@ -62,6 +63,53 @@ const { parsePlayerCatalog, playerGameplayValues, getPlayerTemplate } =
   load('assets/scripts/core/PlayerCatalog.ts');
 const config = freezeConfig(prototypeConfig);
 const catalog = parsePlayerCatalog(require('../assets/resources/config/players.json'));
+
+test('联机输入框宿主保留 EditBox 的 Sprite，底色在文字之前的独立子节点绘制', t => {
+  class Graphics { roundRect() {} fill() {} }
+  class Label { static VerticalAlign = { CENTER: 1 }; }
+  class Sprite {}
+  class EditBox {
+    static InputFlag = { DEFAULT: 0, PASSWORD: 1 };
+    static InputMode = { SINGLE_LINE: 0 };
+  }
+  Object.assign(cc, { Graphics, Label, EditBox });
+  t.after(() => { delete cc.Graphics; delete cc.Label; delete cc.EditBox; });
+
+  const view = Object.create(LanMenuView.prototype);
+  view.root = { children: [] };
+  view.node = (parent, name) => {
+    const node = {
+      name, children: [], components: new Map(),
+      addComponent(Type) {
+        const component = new Type();
+        component.node = this;
+        this.components.set(Type, component);
+        return component;
+      },
+      set active(enabled) {
+        if (enabled && this.components.has(EditBox)) this.addComponent(Sprite);
+      },
+    };
+    parent.children.push(node);
+    return node;
+  };
+
+  for (const [name, length, flag] of [
+    ['HostAddress', 22, EditBox.InputFlag.DEFAULT],
+    ['AccessKey', 128, EditBox.InputFlag.PASSWORD],
+  ]) {
+    const field = view.edit(name, 0, '请输入', length, flag);
+    assert.ok(field.node.components.has(Sprite));
+    assert.ok(!field.node.components.has(Graphics));
+    assert.deepEqual(field.node.children.map(child => child.name), ['Background', 'Value', 'Placeholder']);
+    assert.ok(field.node.children[0].components.has(Graphics));
+    assert.equal(field.textLabel.node, field.node.children[1]);
+    assert.equal(field.placeholderLabel.node, field.node.children[2]);
+    assert.equal(field.inputFlag, flag);
+    assert.equal(field.maxLength, length);
+  }
+});
+
 function lineupGestureFixture() {
   const view = Object.create(LineupView.prototype);
   const editor = new LineupEditor(catalog, config);
