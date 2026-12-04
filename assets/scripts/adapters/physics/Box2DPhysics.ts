@@ -1,5 +1,6 @@
 import type { Command } from '../../core/Command';
-import type { BodyState, GameState, Vector2Data } from '../../core/GameState';
+import type { BodyState, CurveFlight, GameState, Vector2Data } from '../../core/GameState';
+import { curveVelocity } from '../../core/LaunchGesture';
 import type { PhysicsFrame, PhysicsPort } from '../../core/PhysicsPort';
 import type { PrototypeConfig } from '../../core/PrototypeConfig';
 import { detectGoal } from '../../core/PrototypeConfig';
@@ -22,10 +23,14 @@ interface BoxBodyDefinition {
 }
 interface BoxFixtureDefinition { shape: unknown; density: number; friction: number; restitution: number }
 interface BoxContact { GetFixtureA(): { GetBody(): BoxBody }; GetFixtureB(): { GetBody(): BoxBody } }
+interface BoxListener {
+    BeginContact(contact: BoxContact): void;
+    PostSolve(contact: BoxContact, impulse: { readonly normalImpulses: readonly number[]; readonly count: number }): void;
+}
 interface BoxWorld {
     CreateBody(definition: BoxBodyDefinition): BoxBody; DestroyBody(body: BoxBody): void;
     Step(seconds: number, velocityIterations: number, positionIterations: number): void;
-    SetContactListener(listener: { BeginContact(contact: BoxContact): void }): void;
+    SetContactListener(listener: BoxListener): void;
 }
 /** 仅描述使用到的Box2D API；库由电脑入口注入，不把Node依赖打进手机。 */
 export interface Box2DModule {
@@ -35,7 +40,7 @@ export interface Box2DModule {
     FixtureDef: new () => BoxFixtureDefinition;
     PolygonShape: new () => { SetAsBox(hx: number, hy: number, center: Vector2Data, angle: number): void };
     CircleShape: new (radius: number) => unknown;
-    ContactListener: new () => { BeginContact(contact: BoxContact): void };
+    ContactListener: new () => BoxListener;
     BodyType: { b2_dynamicBody: number };
 }
 
@@ -46,6 +51,8 @@ export class Box2DPhysics implements PhysicsPort {
     private readonly allBodies: BoxBody[] = [];
     private readonly impulses = new Map<string, number>();
     private readonly contacts = new Set<string>();
+    private curvePlayerId?: string;
+    private curveEnded = false;
     private disposed = false;
     constructor(private readonly b2: Box2DModule, private readonly config: PrototypeConfig,
         state: GameState, catalog: PlayerCatalog) {
@@ -55,8 +62,16 @@ export class Box2DPhysics implements PhysicsPort {
         listener.BeginContact = contact => {
             const a = contact.GetFixtureA().GetBody().GetUserData();
             const b = contact.GetFixtureB().GetBody().GetUserData();
+            if (this.curvePlayerId && (this.curvePlayerId === a || this.curvePlayerId === b)) this.curveEnded = true;
             const playerId = a === 'ball' ? b : b === 'ball' ? a : null;
             if (typeof playerId === 'string' && playerId !== 'ball' && this.bodies.has(playerId)) this.contacts.add(playerId);
+        };
+        listener.PostSolve = (contact, impulse) => {
+            if (!this.curvePlayerId || (contact.GetFixtureA().GetBody().GetUserData() !== this.curvePlayerId
+                && contact.GetFixtureB().GetBody().GetUserData() !== this.curvePlayerId)) return;
+            for (let i = 0; i < impulse.count; i++) {
+                if (Math.abs(impulse.normalImpulses[i]) > 1e-6) this.curveEnded = true;
+            }
         };
         this.world.SetContactListener(listener);
         for (const wall of createBoundaryWalls(config)) {
@@ -95,6 +110,7 @@ export class Box2DPhysics implements PhysicsPort {
     }
     restore(state: GameState): void {
         this.contacts.clear();
+        this.curvePlayerId = undefined; this.curveEnded = false;
         for (const [id, data] of [...state.players.map(p => [p.instanceId, p] as const), ['ball', state.ball] as const]) {
             const body = this.bodies.get(id); if (!body) throw new Error('缺少服务端物理实例');
             body.SetTransformVec(new this.b2.Vec2(data.position.x, data.position.y), body.GetAngle());
@@ -114,8 +130,16 @@ export class Box2DPhysics implements PhysicsPort {
             if (speed > this.config.maxSpeed) body.SetLinearVelocity(new this.b2.Vec2(v.x * this.config.maxSpeed / speed, v.y * this.config.maxSpeed / speed));
         }
     }
-    step(seconds: number): void {
+    step(seconds: number, curve?: CurveFlight): void {
         if (this.disposed) throw new Error('物理已释放');
+        this.curvePlayerId = curve?.playerId; this.curveEnded = false;
+        if (curve) {
+            const body = this.bodies.get(curve.playerId)!;
+            const velocity = curveVelocity(curve, { position: body.GetPosition(), velocity: body.GetLinearVelocity() },
+                seconds, this.config.stopSpeed);
+            if (velocity) body.SetLinearVelocity(new this.b2.Vec2(velocity.x, velocity.y));
+            else this.curveEnded = true;
+        }
         const ball = this.bodies.get('ball')!; const speed = Math.hypot(ball.GetLinearVelocity().x, ball.GetLinearVelocity().y);
         ball.SetLinearDamping(speed < this.config.stopSpeed * this.config.ballLowSpeedMultiplier
             ? this.config.ballLowSpeedDamping : this.config.ballDamping);
@@ -135,12 +159,16 @@ export class Box2DPhysics implements PhysicsPort {
         const ball = read(this.bodies.get('ball')!); const scorer = detectGoal({ ball }, this.config);
         const ballPlayerContacts = [...this.contacts]; this.contacts.clear();
         return { ball, players: [...this.bodies].filter(([id]) => id !== 'ball').map(([instanceId, body]) => ({ instanceId, ...read(body) })),
-            ballPlayerContacts, goal: scorer === 'blue' ? 'top' : scorer === 'red' ? 'bottom' : null };
+            ballPlayerContacts, goal: scorer === 'blue' ? 'top' : scorer === 'red' ? 'bottom' : null,
+            ...(this.curveEnded ? { curveEnded: true } : {}) };
     }
     getBallAngle(): number { return this.bodies.get('ball')!.GetAngle() * 180 / Math.PI; }
-    stop(): void { this.contacts.clear(); for (const body of this.bodies.values()) {
-        body.SetLinearVelocity(new this.b2.Vec2(0, 0)); body.SetAngularVelocity(0);
-    } }
+    stop(): void {
+        this.contacts.clear(); this.curvePlayerId = undefined; this.curveEnded = false;
+        for (const body of this.bodies.values()) {
+            body.SetLinearVelocity(new this.b2.Vec2(0, 0)); body.SetAngularVelocity(0);
+        }
+    }
     dispose(): void {
         if (this.disposed) return;
         this.stop(); this.disposed = true;

@@ -5,7 +5,7 @@ import { defaultLineups, validateLineups } from './Lineup';
 
 /** 阶段 1 物理基线与阶段 2 标准模式参数。修改后停止并重新运行预览，同时更新 version。 */
 export const prototypeConfig = {
-    version: 'stage3-005',
+    version: 'stage3-006',
     fieldWidth: 6.8, fieldHeight: 10.5, wallThickness: 0.25,
     goalWidth: 2.4, goalDepth: 0.6,
     playerRadius: 0.30, ballRadius: 0.15,
@@ -19,10 +19,11 @@ export const prototypeConfig = {
     weightMassFactorPer50: 3.2,
     powerSpeedScalePerPoint: 0.006,
     precisionAimScalePerPoint: 0.006,
-    powerCircleScalePerPoint: 0.006,
+    powerCircleScalePerPoint: 0.012,
     dragDeadZone: 0.08, fullPowerDrag: 1.5, aimLength: 2,
     aimDashLength: 0.12, aimDashGap: 0.08,
-    powerCircleMaxRadius: 0.9, powerCircleOpacity: 0.22,
+    powerCircleMaxRadius: 1.32, powerCircleOpacity: 0.22,
+    aimCurveMaxBend: 0.48, aimCurveTouchRadius: 0.24,
     wallReleaseGap: 0.04, wallContactTolerance: 0.015,
     fixedStep: 1 / 60, maxSubSteps: 5,
     stopSpeed: 0.02, quietSeconds: 0.3, maxSimulationSeconds: 15,
@@ -53,6 +54,7 @@ export function freezeConfig(input: unknown): PrototypeConfig {
         fullPowerDrag: [0.1, 3], aimLength: [0.1, 3], fixedStep: [1 / 120, 1 / 30],
         aimDashLength: [0.02, 0.5], aimDashGap: [0.02, 0.5],
         powerCircleMaxRadius: [0.4, 2], powerCircleOpacity: [0.05, 0.5],
+        aimCurveMaxBend: [0.05, 0.8], aimCurveTouchRadius: [0.08, 0.5],
         wallReleaseGap: [0.02, 0.1], wallContactTolerance: [0.005, 0.03],
         maxSubSteps: [1, 10], stopSpeed: [0.001, 0.2], quietSeconds: [0.05, 2],
         maxSimulationSeconds: [0.1, 60],

@@ -6,6 +6,7 @@ import { detectGoal, freezeConfig, nextRandomState, PrototypeConfig, randomValue
 import { isPlayablePosition } from '../core/BoundaryGeometry';
 import { AIM_WOBBLE_SKILL, BALL_HIT_ENCORE_SKILL, effectiveAimDirection, skillNumber } from '../core/PlayerSkills';
 import { conditionPowerMultiplier } from '../core/PlayerCatalog';
+import { aimGuide } from '../core/LaunchGesture';
 
 function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 export type CommandResult = { readonly ok: true; readonly revision: number }
@@ -64,7 +65,7 @@ export class LocalMatch {
         for (let i = 0; i < config.maxSubSteps && this.accumulator + 1e-10 >= config.fixedStep; i++) {
             this.accumulator = Math.max(0, this.accumulator - config.fixedStep);
             try {
-                this.physics.step(config.fixedStep); this.steps++;
+                this.physics.step(config.fixedStep, this.state.curveFlight); this.steps++;
                 const frame = this.physics.sample();
                 if (!this.validFrame(frame)) { this.finishSimulation('invalid'); break; }
                 this.state = { ...this.state, revision: this.state.revision + 1,
@@ -72,7 +73,7 @@ export class LocalMatch {
                         const body = frame.players.find(p => p.instanceId === player.instanceId)!;
                         return { ...player, position: copy(body.position), velocity: copy(body.velocity) };
                     }),
-                    ball: copy(frame.ball) };
+                    ball: copy(frame.ball), curveFlight: frame.curveEnded ? undefined : this.state.curveFlight };
                 this.recordSkillContacts(frame.ballPlayerContacts ?? []);
                 const scorer = frame.goal === 'top' ? 'blue' : frame.goal === 'bottom' ? 'red' : null;
                 // 事件由物理层采集，规则层仍用权威纯数据复核，避免错误事件直接改比分。
@@ -155,7 +156,7 @@ export class LocalMatch {
         // 从运动中快照恢复时没有本进程的发射前缓存，退回最近的权威快照而不是抛错。
         const bodySource = reason === 'invalid' && this.beforeLaunch ? this.beforeLaunch : this.state;
         const zero = { x: 0, y: 0 };
-        this.state = { ...this.state, revision: this.state.revision + 1, phase: 'Resolving',
+        this.state = { ...this.state, revision: this.state.revision + 1, phase: 'Resolving', curveFlight: undefined,
             players: bodySource.players.map(p => ({ ...p, velocity: { ...zero } })),
             ball: { ...bodySource.ball, velocity: { ...zero } },
             ...(reason === 'invalid' ? { random: copy(bodySource.random), skills: copy(bodySource.skills) } : {}) };
@@ -255,11 +256,15 @@ export class LocalMatch {
             type: c.type, commandId: c.commandId, matchId: c.matchId,
             turnNumber: c.turnNumber, operatorId: c.operatorId, playerId: c.playerId,
             direction: { x: c.direction.x, y: c.direction.y }, power: c.power,
+            ...(c.curve === undefined ? {} : { curve: c.curve }),
         };
         const launchDirection = effectiveAimDirection(this.state, command.direction);
         this.beforeLaunch = copy(this.state);
         this.recordSnapshot();
         const player = this.state.players.find(item => item.instanceId === command.playerId)!;
+        const guide = command.curve && this.config ? aimGuide(player, this.state, command.direction, this.config) : undefined;
+        const curveFlight = guide && guide.maxBend && command.curve ? { playerId: player.instanceId,
+            origin: guide.origin, direction: guide.direction, length: guide.length, bend: command.curve * guide.maxBend } : undefined;
         const wasForcedBonus = this.state.skills.forcedPlayerId === player.instanceId;
         const launchCounts = { ...this.state.skills.launchCounts };
         let bonus: GameState['skills']['bonus'] = null;
@@ -291,7 +296,7 @@ export class LocalMatch {
                     phaseRadians: randomValue(randomState) * Math.PI * 2 };
             }
         }
-        this.state = { ...this.state, revision: this.state.revision + 1, phase: 'Simulating',
+        this.state = { ...this.state, revision: this.state.revision + 1, phase: 'Simulating', curveFlight,
             random: { ...this.state.random, state: randomState },
             skills: { launchCounts, aimWobble, bonus, forcedPlayerId: null } };
         this.acceptedIds.add(command.commandId);
@@ -303,9 +308,17 @@ export class LocalMatch {
         this.accumulator = 0; this.steps = 0; this.quietSteps = 0; this.droppedSeconds = 0;
         this.endReason = 'moving';
         if (this.physics) {
-            try { this.physics.launch({ ...command, direction: launchDirection }, burstMultiplier
-                * conditionPowerMultiplier(player, this.state, this.config!)); }
-            catch { this.finishSimulation('invalid'); }
+            try {
+                this.physics.launch({ ...command, direction: launchDirection }, burstMultiplier
+                    * conditionPowerMultiplier(player, this.state, this.config!));
+                if (curveFlight) {
+                    // 发射快照也能恢复第一步所需的初速度，之后继续走固定步长。
+                    const launched = this.physics.sample().players.find(body => body.instanceId === player.instanceId);
+                    if (!launched) throw new Error('弧线发射缺少物理实例');
+                    this.state = { ...this.state, players: this.state.players.map(item => item.instanceId === player.instanceId
+                        ? { ...item, velocity: copy(launched.velocity) } : item) };
+                }
+            } catch { this.finishSimulation('invalid'); }
         }
         this.recordSnapshot();
         return { ok: true, revision: this.state.revision };

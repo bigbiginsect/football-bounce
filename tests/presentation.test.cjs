@@ -348,6 +348,17 @@ test('停止后的首次按下立即开始下一次拖动，无需额外帧或�
   assert.equal(boot.match.getAcceptedCommands().length, 2);
   assert.equal(boot.match.getSnapshot().phase, 'Simulating');
 });
+test('Boot 将第二指从瞄准线近末端的横拖交给弧线，只有第一指松手发射', () => {
+  const { boot, event } = setup();
+  boot.beginTouch(event()); boot.moveTouch(event(0, -4));
+  boot.beginTouch(event(0, -0.65, 2));
+  boot.moveTouch(event(0.15, -0.65, 2)); boot.endTouch(event(0.15, -0.65, 2));
+  assert.equal(boot.match.getAcceptedCommands().length, 0);
+  assert.ok(boot.gesture.preview().aim.curve < 0);
+  boot.endTouch(event(0, -4)); boot.endTouch(event(0, -4));
+  assert.equal(boot.match.getAcceptedCommands().length, 1);
+  assert.ok(boot.match.getSnapshot().curveFlight.bend < 0);
+});
 test('blur 后缺少 focus 事件：首个真实按下同时恢复并选人，不吞掉第一次拖动', () => {
   const { boot, event, rendered } = setup();
   boot.pause(); assert.equal(boot.paused, true);

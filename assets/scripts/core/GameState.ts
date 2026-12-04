@@ -51,6 +51,14 @@ export interface MatchSkillState {
     /** 奖励回合只能由该实例行动。 */
     readonly forcedPlayerId: string | null;
 }
+/** 发射后尚未结束的弧线段，位置、弦长及中点偏移均为米。 */
+export interface CurveFlight {
+    readonly playerId: string;
+    readonly origin: Vector2Data;
+    readonly direction: Vector2Data;
+    readonly length: number;
+    readonly bend: number;
+}
 export interface GameState {
     readonly schemaVersion: 6;
     readonly conditions: ConditionSession;
@@ -77,6 +85,7 @@ export interface GameState {
     readonly score: Readonly<Record<string, number>>;
     readonly players: readonly PlayerState[];
     readonly ball: BodyState;
+    readonly curveFlight?: CurveFlight;
     readonly kickoff: KickoffState;
     readonly skills: MatchSkillState;
     readonly result: null | { readonly winnerId: string | null; readonly reason: 'TimeExpired' };

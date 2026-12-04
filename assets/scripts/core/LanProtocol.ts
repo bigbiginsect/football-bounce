@@ -6,8 +6,9 @@ import { formationPositions, isFormationId, validateLineups } from './Lineup';
 import type { PlayerCatalog } from './PlayerCatalog';
 import type { PrototypeConfig } from './PrototypeConfig';
 import { isPlayablePosition } from './BoundaryGeometry';
+import { maxBendToLength } from './LaunchGesture';
 
-export const lanSettings = Object.freeze({ protocol: 2, port: 8765, snapshotSeconds: 0.05,
+export const lanSettings = Object.freeze({ protocol: 3, port: 8765, snapshotSeconds: 0.05,
     heartbeatSeconds: 1, timeoutSeconds: 8, handshakeSeconds: 8, maxMessageLength: 65536 });
 export type LanSide = 'blue' | 'red';
 export interface TeamSelection { readonly formationId: FormationId; readonly templateIds: readonly string[] }
@@ -123,6 +124,13 @@ export function validSnapshot(v: unknown, config: PrototypeConfig, catalog: Play
     const players = v.players as unknown as GameState['players'];
     const ids = new Set(players.map(p => p.instanceId));
     if (ids.size !== 10 || ['blue', 'red'].some(side => players.filter(p => p.ownerId === side).length !== 5)) return false;
+    const curve = v.curveFlight;
+    if (curve !== undefined && (v.phase !== 'Simulating' || !record(curve) || !vector(curve.origin)
+        || !isPlayablePosition(curve.origin, config.playerRadius, config) || !vector(curve.direction)
+        || Math.abs(Math.hypot(curve.direction.x, curve.direction.y) - 1) > 1e-6
+        || !finite(curve.length) || curve.length <= 0 || !finite(curve.bend) || curve.bend === 0
+        || Math.abs(curve.bend) > Math.min(curve.length * maxBendToLength, config.aimCurveMaxBend * 1.25) + 1e-9
+        || !players.some(player => player.instanceId === curve.playerId && player.ownerId === v.activeOperatorId))) return false;
     const clock = v.clock;
     if (!['elapsedMs', 'remainingMs', 'matchDurationMs', 'turnDurationMs', 'turnRemainingMs'].every(k =>
         finite(clock[k]) && (clock[k] as number) >= 0)

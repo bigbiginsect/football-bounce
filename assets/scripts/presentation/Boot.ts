@@ -3,7 +3,7 @@ import { _decorator, Component, EventTouch, input, Input, game, Game, view, Reso
     AudioClip, AudioSource } from 'cc';
 import { LocalMatch } from '../application/LocalMatch';
 import { createStandardMatchState, freezeConfig, prototypeConfig, PrototypeConfig } from '../core/PrototypeConfig';
-import { LaunchGesture } from '../core/LaunchGesture';
+import { aimGuide, LaunchGesture } from '../core/LaunchGesture';
 import { CocosPhysics } from '../adapters/physics/CocosPhysics';
 import { PrototypeView } from './PrototypeView';
 import { createPlayerConditions, parsePlayerCatalog, PlayerCatalog } from '../core/PlayerCatalog';
@@ -201,6 +201,14 @@ export class Boot extends Component {
         const state = this.getState()!; if (state.phase !== 'Aiming') return;
         if (this.lan?.side && state.activeOperatorId !== this.lan.side) return;
         const point = this.screen.toField(event.getLocation());
+        const current = this.gesture?.preview();
+        if (current) {
+            const aiming = state.players.find(player => player.instanceId === current.playerId);
+            if (current.aim && aiming?.ownerId === state.activeOperatorId) {
+                this.gesture?.beginCurve(id, point, aimGuide(aiming, state, current.aim.direction, this.config));
+            }
+            return;
+        }
         const player = state.players.find(p => p.ownerId === state.activeOperatorId
             && (!state.skills.forcedPlayerId || p.instanceId === state.skills.forcedPlayerId)
             && Math.hypot(p.position.x - point.x, p.position.y - point.y) <= this.config.playerRadius);
@@ -328,7 +336,7 @@ export class Boot extends Component {
             : state.skills.aimWobble?.targetOperatorId === state.activeOperatorId ? 'C罗干扰 · 瞄准摆动中' : '';
         const title = this.paused ? '已暂停，回到画面继续'
             : state.phase === 'Finished' ? `比赛结束 · ${result}`
-                : gesture ? `${skillTitle ? `${skillTitle} · ` : ''}力度 ${Math.round((gesture.aim?.power ?? 0) * 100)}% · 松手发射`
+                : gesture ? `${skillTitle ? `${skillTitle} · ` : ''}力度 ${Math.round((gesture.aim?.power ?? 0) * 100)}% · 二指弯线，松手发射`
                     : state.phase === 'Aiming' && turnSeconds <= 5 ? `${side}行动 · 仅剩 ${turnSeconds} 秒`
                         : skillTitle || reasons[status.reason];
         const forcedPlayer = state.skills.forcedPlayerId

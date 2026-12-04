@@ -2,12 +2,11 @@ import { Node, UITransform, Graphics, Color, Label, Vec3, isValid, Canvas, Camer
     Mask, Sprite, SpriteFrame } from 'cc';
 import type { GameState, Vector2Data } from '../core/GameState';
 import type { PrototypeConfig } from '../core/PrototypeConfig';
-import type { LaunchGesture } from '../core/LaunchGesture';
+import { aimGuide, aimOffset, type LaunchGesture } from '../core/LaunchGesture';
 import type { PlayerCatalog } from '../core/PlayerCatalog';
 import { getPlayerTemplate, matchPlayerTemplate, playerGameplayValues } from '../core/PlayerCatalog';
 import type { MatchOverlay, MatchSide } from './MatchFeedback';
 import { matchClock, sideLabel } from './MatchFeedback';
-import { effectiveAimDirection } from '../core/PlayerSkills';
 import { drawConditionBadge } from './PlayerInfoView';
 
 const pixelsPerMeter = 80;
@@ -263,27 +262,30 @@ export class PrototypeView {
         }
         if (gesture?.aim) {
             const player = state.players.find(p => p.instanceId === gesture.playerId)!;
-            const direction = effectiveAimDirection(state, gesture.aim.direction);
+            const guide = aimGuide(player, state, gesture.aim.direction, this.config);
+            const direction = guide.direction;
             const x = player.position.x * pixelsPerMeter; const y = player.position.y * pixelsPerMeter;
-            // 精度决定可见瞄准长度；力量决定力度盘上限，二者都由球员配置只读派生。
-            const length = (this.catalog
-                ? playerGameplayValues(matchPlayerTemplate(getPlayerTemplate(this.catalog, player.templateId), player, state), this.config).aimLength
-                : this.config.aimLength) * pixelsPerMeter;
+            const length = guide.length * pixelsPerMeter;
+            const bend = (gesture.aim.curve ?? 0) * guide.maxBend * pixelsPerMeter;
             const dash = this.config.aimDashLength * pixelsPerMeter;
             const spacing = (this.config.aimDashLength + this.config.aimDashGap) * pixelsPerMeter;
             const drawDashes = (offsetX: number, offsetY: number): void => {
+                const segment = (start: number, end: number): void => {
+                    const from = aimOffset(direction, length, bend, start);
+                    const to = aimOffset(direction, length, bend, end);
+                    a.moveTo(x + from.x + offsetX, y + from.y + offsetY);
+                    a.lineTo(x + to.x + offsetX, y + to.y + offsetY);
+                };
                 let lastEnd = 0;
                 for (let offset = 0; offset < length; offset += spacing) {
                     const end = Math.min(offset + dash, length);
-                    a.moveTo(x + direction.x * offset + offsetX, y + direction.y * offset + offsetY);
-                    a.lineTo(x + direction.x * end + offsetX, y + direction.y * end + offsetY);
+                    segment(offset, end);
                     lastEnd = end;
                 }
                 // 用短平线明确精度长度的准确终点；这是钝头收尾，不形成箭头或尖角。
                 if (lastEnd < length - 1e-6) {
                     const capStart = Math.max(lastEnd, length - dash * 0.35);
-                    a.moveTo(x + direction.x * capStart + offsetX, y + direction.y * capStart + offsetY);
-                    a.lineTo(x + direction.x * length + offsetX, y + direction.y * length + offsetY);
+                    segment(capStart, length);
                 }
                 a.stroke();
             };

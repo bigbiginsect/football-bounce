@@ -38,7 +38,7 @@ PowerShell 使用 `npm.cmd` 无需修改执行策略。若旧终端找不到 Nod
 - 最近100条命令及100个关键快照返回深拷贝；物理异常恢复发射前身体状态且比赛时间不倒退。GameState v6保存模式、随机状态、双层时钟、比分、开局位置、开球限制和终局，可用可信快照重新构造LocalMatch。附近/远程均以完整快照同步显示；尚无持久化或断线续局，不承诺跨设备物理确定性。
 - `adapters/physics/CocosPhysics.ts` 实现固定步 Box2D、上下球门通道及球门边界；`Boot.ts` 组合会话、当前行动方触摸和视图。`PrototypeView.ts` 只绘制状态，`PrototypeConfig.ts` 集中定义并校验物理与标准模式参数。规则核心没有 `cc` 依赖。
 - 附近模式由 `application/LanHost.ts` 为每条连接分配红方身份，经LocalMatch校验操作并发布完整权威快照；`LanClient.ts`只校验/展示快照，不运行LocalMatch或物理。`core/LanProtocol.ts`包含有界消息解析、配置内容指纹及快照校验，`adapters/network/LanSocket.ts`隔离原生服务端和标准客户端。`LanController.ts`组合模式菜单、双方独立选人和生命周期；首版20Hz快照及阶段转换即时发布，1秒心跳、8秒超时。赛后新轮次要求双方重新准备，旧命令/快照不跨局复用；退出/切后台中止本场，不能恢复或自行判胜。
-- 远程由 `RemoteGateway.ts` 校验首包、口令/版本、分配房间及双连接席位；`RemoteRoom.ts`复用LanHost的权威流程，把快照发送给两台手机。`Box2DPhysics.ts`通过窄接口接收电脑入口注入的Box2D模块，复用球场、属性/技能映射、接触和贴墙规则；`server/main.cjs`只负责Node/HTTP/ws及计时适配，`start.cjs`先编译共享TypeScript到忽略的.server-output。服务不读取客户端自报终点或得分，默认有连接/房间/消息上限及握手期限。协议v2新增服务端分配的席位，手机及电脑必须使用同版本源码。
+- 远程由 `RemoteGateway.ts` 校验首包、口令和版本，分配房间及双连接席位。`RemoteRoom.ts` 复用 LanHost 的权威流程，将快照发送给两台手机。`Box2DPhysics.ts` 接收电脑入口注入的 Box2D 模块，复用球场、属性与技能映射、接触、弧线和贴墙规则。1.5 的联机协议为 v3，手机和电脑服务须使用同版本源码。客户端发送归一化弯度，权威端根据球员属性与瞄准方向派生弧线并模拟碰撞。见 [1.5 的试玩与接手记录](../worklogs/2026-12-04-power-disc-curved-aim/b1.md)。
 
 运行时采用 720×1280 设计分辨率、SHOW_ALL 等比适配；场内 6.8×10.5 米，位置与速度使用米和米/秒。状态坐标不受 UI 缩放影响。stage2-001 的球门宽 2.4 米、深 0.6 米是可调整初值；当前开局坐标来自 `2-1-2`、`2-2-1`、`1-2-2` 三个赛前阵型预设，不支持自由摆位。
 

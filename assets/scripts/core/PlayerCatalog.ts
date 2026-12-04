@@ -240,6 +240,11 @@ export function conditionPowerMultiplier(player: PlayerState, state: GameState, 
  * 评分 50 对应 stage2 基准。重量决定质量和碰撞动量；最大冲量同步补偿质量，
  * 因而同力量评分的起步速度近似一致，而重球员撞击轻球员时仍保留更大动量。
  */
+export function playerAimLength(precision: number, skill: PlayerState['skill'], config: PrototypeConfig): number {
+    return config.aimLength * (1 + (precision - 50) * config.precisionAimScalePerPoint)
+        * (skill?.id === 'aim-boost' ? Number(skill.params.multiplier) : 1);
+}
+
 export function playerGameplayValues(template: PlayerTemplate, config: PrototypeConfig) {
     const massScale = Math.pow(config.weightMassFactorPer50, (template.weight - 50) / 50)
         * (template.skill?.id === 'mass-boost' ? Number(template.skill.params.multiplier) : 1);
@@ -247,9 +252,8 @@ export function playerGameplayValues(template: PlayerTemplate, config: Prototype
     return {
         mass: config.playerMass * massScale,
         maxImpulse: config.maxImpulse * massScale * powerScale,
-        aimLength: config.aimLength * (1 + (template.precision - 50) * config.precisionAimScalePerPoint)
-            * (template.skill?.id === 'aim-boost' ? Number(template.skill.params.multiplier) : 1),
-        powerCircleMaxRadius: config.powerCircleMaxRadius
-            * (1 + (template.power - 50) * config.powerCircleScalePerPoint),
+        aimLength: playerAimLength(template.precision, template.skill, config),
+        powerCircleMaxRadius: Math.max(config.playerRadius, config.powerCircleMaxRadius
+            * (1 + (template.power - 50) * config.powerCircleScalePerPoint)),
     };
 }

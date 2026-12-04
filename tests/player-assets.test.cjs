@@ -84,6 +84,15 @@ test('评分映射以 50 分为现有基准并保持单调', () => {
     > playerGameplayValues({ ...vanDijk, skill: undefined }, config).mass);
 });
 
+test('70 到 100 分每十分增加至少 0.15 米的满力度盘半径', () => {
+  const base = catalog.players[0];
+  const radii = [70, 80, 90, 100].map(power => playerGameplayValues({ ...base, power }, config).powerCircleMaxRadius);
+  assert.ok(radii[0] > 1.6);
+  for (let i = 1; i < radii.length; i++) assert.ok(radii[i] - radii[i - 1] > 0.15);
+  assert.equal(playerGameplayValues(base, config).maxImpulse,
+    playerGameplayValues(base, { ...config, powerCircleMaxRadius: 0.9, powerCircleScalePerPoint: 0.006 }).maxImpulse);
+});
+
 test('重量决定碰撞动量但不抵消同力量球员的起步速度', () => {
   const light = playerGameplayValues(getPlayerTemplate(catalog, 'neymar'), config);
   const heavy = playerGameplayValues(getPlayerTemplate(catalog, 'ruben-dias'), config);

@@ -1,7 +1,8 @@
 import { Node, RigidBody2D, CircleCollider2D, BoxCollider2D, Collider2D, ERigidBody2DType,
     PhysicsSystem2D, Vec2, PHYSICS_2D_PTM_RATIO, Contact2DType, IPhysics2DContact } from 'cc';
 import type { Command } from '../../core/Command';
-import type { BodyState, GameState } from '../../core/GameState';
+import type { BodyState, CurveFlight, GameState } from '../../core/GameState';
+import { curveVelocity } from '../../core/LaunchGesture';
 import type { PhysicsPort, PhysicsFrame } from '../../core/PhysicsPort';
 import type { PrototypeConfig } from '../../core/PrototypeConfig';
 import { detectGoal } from '../../core/PrototypeConfig';
@@ -17,6 +18,8 @@ export class CocosPhysics implements PhysicsPort {
     private readonly ballPlayerContacts = new Set<string>();
     private readonly system = PhysicsSystem2D.instance;
     private strongestImpact = 0;
+    private curvePlayerId?: string;
+    private curveEnded = false;
     private readonly previous = { auto: this.system.autoSimulation, gravity: this.system.gravity.clone(),
         enabled: this.system.enable, mask: this.system.collisionMatrix[1] };
 
@@ -85,16 +88,20 @@ export class CocosPhysics implements PhysicsPort {
 
     private recordBallPlayerContact(selfCollider: Collider2D, otherCollider: Collider2D): void {
         const selfId = selfCollider.node.name; const otherId = otherCollider.node.name;
+        if (this.curvePlayerId === selfId || this.curvePlayerId === otherId) this.curveEnded = true;
         const playerId = selfId === 'ball' ? otherId : otherId === 'ball' ? selfId : null;
         if (playerId && playerId !== 'ball' && this.bodies.has(playerId)) this.ballPlayerContacts.add(playerId);
     }
 
-    private recordImpact(_selfCollider: Collider2D, _otherCollider: Collider2D,
+    private recordImpact(selfCollider: Collider2D, otherCollider: Collider2D,
         contact: IPhysics2DContact | null): void {
         if (!contact) return;
         const impulse = contact.getImpulse();
         if (!impulse) return;
+        const curvedImpact = this.curvePlayerId && (this.curvePlayerId === selfCollider.node.name
+            || this.curvePlayerId === otherCollider.node.name);
         for (const value of impulse.normalImpulses) {
+            if (curvedImpact && Math.abs(value) > 1e-6) this.curveEnded = true;
             if (Number.isFinite(value)) this.strongestImpact = Math.max(this.strongestImpact, Math.abs(value));
         }
     }
@@ -108,6 +115,7 @@ export class CocosPhysics implements PhysicsPort {
 
     restore(state: GameState): void {
         this.strongestImpact = 0; this.ballPlayerContacts.clear();
+        this.curvePlayerId = undefined; this.curveEnded = false;
         for (const [id, data] of [...state.players.map(p => [p.instanceId, p] as const), ['ball', state.ball] as const]) {
             const body = this.bodies.get(id)!;
             body.node.setPosition(data.position.x * PHYSICS_2D_PTM_RATIO, data.position.y * PHYSICS_2D_PTM_RATIO);
@@ -130,7 +138,17 @@ export class CocosPhysics implements PhysicsPort {
             if (speed > this.config.maxSpeed) body.linearVelocity = velocity.clone().multiplyScalar(this.config.maxSpeed / speed);
         }
     }
-    step(seconds: number): void {
+    step(seconds: number, curve?: CurveFlight): void {
+        this.curvePlayerId = curve?.playerId; this.curveEnded = false;
+        if (curve) {
+            const body = this.bodies.get(curve.playerId)!;
+            const velocity = curveVelocity(curve, {
+                position: { x: body.node.position.x / PHYSICS_2D_PTM_RATIO, y: body.node.position.y / PHYSICS_2D_PTM_RATIO },
+                velocity: body.linearVelocity,
+            }, seconds, this.config.stopSpeed);
+            if (velocity) body.linearVelocity = new Vec2(velocity.x, velocity.y);
+            else this.curveEnded = true;
+        }
         const ball = this.bodies.get('ball')!;
         const speed = ball.linearVelocity.length();
         ball.linearDamping = speed < this.config.stopSpeed * this.config.ballLowSpeedMultiplier
@@ -158,12 +176,14 @@ export class CocosPhysics implements PhysicsPort {
         const ballPlayerContacts = Array.from(this.ballPlayerContacts);
         this.ballPlayerContacts.clear();
         return { players: Array.from(this.bodies).filter(([id]) => id !== 'ball').map(([instanceId, body]) => ({ instanceId, ...read(body) })),
-            ball, ballPlayerContacts, goal: goal === 'blue' ? 'top' : goal === 'red' ? 'bottom' : null };
+            ball, ballPlayerContacts, goal: goal === 'blue' ? 'top' : goal === 'red' ? 'bottom' : null,
+            ...(this.curveEnded ? { curveEnded: true } : {}) };
     }
     /** 仅供本地球面图案显示；角度尚未进入跨设备权威状态。 */
     getBallAngle(): number { return this.bodies.get('ball')!.node.angle; }
     stop(): void {
         this.strongestImpact = 0; this.ballPlayerContacts.clear();
+        this.curvePlayerId = undefined; this.curveEnded = false;
         for (const body of this.bodies.values()) { body.linearVelocity = new Vec2(); body.angularVelocity = 0; }
     }
     dispose(): void {

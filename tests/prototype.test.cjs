@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { LocalMatch } = require('../.test-output/application/LocalMatch.js');
 const { prototypeConfig, freezeConfig, createPrototypeState } = require('../.test-output/core/PrototypeConfig.js');
-const { mapDrag, LaunchGesture } = require('../.test-output/core/LaunchGesture.js');
+const { aimOffset, mapDrag, LaunchGesture } = require('../.test-output/core/LaunchGesture.js');
 const { releaseWallContact } = require('../.test-output/core/WallContact.js');
 const clone = value => structuredClone(value);
 const config = freezeConfig(prototypeConfig);
@@ -48,6 +48,36 @@ test('第二触点不能接管、移动、取消或结束首个触点，重复�
   g.move(1, end); assert.ok(g.end(1, end).aim); assert.equal(g.end(1, end), null);
   g.begin(3, 'a1', origin); g.cancel(); assert.equal(g.preview(), null); assert.equal(g.end(3, end), null);
   assert.equal(g.begin(4, 'a1', origin), true); g.cancel(4); assert.equal(g.preview(), null);
+});
+test('第二指从瞄准线首中尾横拖都产生相同的中点弯度，首尾固定', () => {
+  const origin = { x: 0, y: 0 }, drag = { x: -1.5, y: 0 };
+  const guide = { origin, direction: { x: 1, y: 0 }, length: 2, maxBend: 0.4 };
+  for (const x of [0.1, 1, 1.9]) {
+    const g = new LaunchGesture(config);
+    g.begin(1, 'a1', origin); g.move(1, drag);
+    assert.equal(g.beginCurve(2, { x, y: 0.8 }, guide), false);
+    assert.equal(g.beginCurve(2, { x, y: 0 }, guide), true);
+    const moved = { x: x + 0.25, y: 0.2 };
+    g.move(2, moved); g.move(3, { x, y: -1 });
+    assert.equal(g.preview().aim.curve, 0.5);
+    assert.equal(g.end(2, moved), null);
+    const bend = g.preview().aim.curve * guide.maxBend;
+    assert.deepEqual(aimOffset(guide.direction, 2, bend, 0), origin);
+    assert.deepEqual(aimOffset(guide.direction, 2, bend, 1), { x: 1, y: 0.2 });
+    assert.deepEqual(aimOffset(guide.direction, 2, bend, 2), { x: 2, y: 0 });
+    assert.ok(g.beginCurve(4, { x: 1, y: 0.2 }, guide));
+    g.move(4, { x: 1, y: -0.8 }); assert.equal(g.preview().aim.curve, -1);
+    g.cancel(4); assert.equal(g.end(1, drag).aim.curve, 0.5);
+    assert.equal(g.end(1, drag), null);
+  }
+});
+test('弧线命令验证归一化数值，旧命令仍为直线', () => {
+  const { match, state } = setup();
+  for (const curve of [-1.01, 1.01, '0.5', NaN, Infinity]) {
+    assert.deepEqual(match.execute(command(state, { curve }), state.activeOperatorId), { ok: false, reason: 'InvalidCommand' });
+  }
+  assert.equal(match.execute(command(state), state.activeOperatorId).ok, true);
+  assert.equal(match.getSnapshot().curveFlight, undefined);
 });
 test('配置冻结副本，非法参数阻止启动', () => {
   const original = { ...config }; const frozen = freezeConfig(original); original.playerMass = 99;

@@ -5,6 +5,7 @@ const { LocalMatch } = require('../.test-output/application/LocalMatch.js');
 const { prototypeConfig, freezeConfig, createStandardMatchState } = require('../.test-output/core/PrototypeConfig.js');
 const { parsePlayerCatalog, createPlayerConditions, getPlayerTemplate, playerGameplayValues } = require('../.test-output/core/PlayerCatalog.js');
 const { validSnapshot } = require('../.test-output/core/LanProtocol.js');
+const { aimOffset } = require('../.test-output/core/LaunchGesture.js');
 let b2;
 try { b2 = require(process.env.CREATOR_BOX2D_MODULE_PATH || '../server/node_modules/@cocos/box2d'); } catch { /* 环境缺少依赖时明确跳过。 */ }
 const catalog = parsePlayerCatalog(require('../assets/resources/config/players.json')), config = freezeConfig(prototypeConfig);
@@ -59,4 +60,60 @@ test('电脑真实Box2D接触实例供技能规则使用，静止与恢复/释�
     f.physics.stop(); assert.ok(f.physics.sample().players.every(p => p.velocity.x === 0 && p.velocity.y === 0));
     f.physics.restore(s); assert.deepEqual(f.physics.sample().ball, s.ball);
     f.physics.dispose(); f.physics.dispose(); assert.throws(() => f.physics.step(config.fixedStep), /释放/);
+});
+
+function curveMatch(s, physics, start, curve) {
+    const player = s.players.find(p => p.ownerId === s.activeOperatorId);
+    const placed = { ...s, ball: { ...s.ball, position: { x: 0, y: 1.8 } },
+        players: s.players.map((p, index) => ({ ...p, position: p === player ? start
+            : { x: -2.4 + (index % 5) * 1.2, y: index < 5 ? -3.8 : 3.8 } })) };
+    const match = new LocalMatch(placed, physics, config);
+    assert.equal(match.execute({ type: 'Launch', matchId: s.matchId, commandId: 'curve', turnNumber: s.turnNumber,
+        operatorId: player.ownerId, playerId: player.instanceId, direction: { x: 1, y: 0 }, power: 0.9, curve }, player.ownerId).ok, true);
+    const body = match => match.getSnapshot().players.find(p => p.instanceId === player.instanceId);
+    return { match, body };
+}
+
+test('真实 Box2D 左右弧线经过瞄准线中段，序列化恢复后继续弧线', t => {
+    const f = setup(t); if (!f) return;
+    const start = { x: -1.6, y: -0.6 };
+    for (const sign of [-1, 1]) {
+        const { match, body } = curveMatch(f.s, f.physics, start, sign);
+        const justLaunched = JSON.parse(JSON.stringify(match.getSnapshot()));
+        const curve = justLaunched.curveFlight;
+        assert.equal(Math.sign(curve.bend), sign);
+        const launchWorld = new Box2DPhysics(b2, config, justLaunched, catalog);
+        t.after(() => launchWorld.dispose());
+        const restoredLaunch = new LocalMatch(justLaunched, launchWorld, config);
+        restoredLaunch.advance(config.fixedStep); match.advance(config.fixedStep);
+        assert.ok(Math.hypot(body(match).position.x - body(restoredLaunch).position.x,
+            body(match).position.y - body(restoredLaunch).position.y) < 1e-5);
+        for (let step = 0; step < 60 && body(match).position.x - start.x < curve.length / 2; step++) {
+            match.advance(config.fixedStep);
+            assert.ok(validSnapshot(match.getSnapshot(), config, catalog));
+        }
+        const position = body(match).position;
+        const expected = aimOffset(curve.direction, curve.length, curve.bend, position.x - start.x);
+        assert.ok((position.y - start.y) * sign > 0.1);
+        assert.ok(Math.abs(position.y - start.y - expected.y) < 0.07);
+        const snapshot = JSON.parse(JSON.stringify(match.getSnapshot()));
+        assert.equal(validSnapshot({ ...snapshot, curveFlight: { ...snapshot.curveFlight, bend: 5 } }, config, catalog), false);
+        const secondWorld = new Box2DPhysics(b2, config, snapshot, catalog);
+        t.after(() => secondWorld.dispose());
+        const restored = new LocalMatch(snapshot, secondWorld, config);
+        for (let step = 0; step < 4; step++) { match.advance(config.fixedStep); restored.advance(config.fixedStep); }
+        assert.ok(Math.hypot(body(match).position.x - body(restored).position.x,
+            body(match).position.y - body(restored).position.y) < 1e-5);
+    }
+});
+
+test('真实 Box2D 撞墙结束弧线并保留反弹速度', t => {
+    const f = setup(t); if (!f) return;
+    const { match, body } = curveMatch(f.s, f.physics, { x: 2.6, y: 0 }, 1);
+    for (let step = 0; step < 20 && match.getSnapshot().curveFlight; step++) match.advance(config.fixedStep);
+    assert.equal(match.getSnapshot().curveFlight, undefined);
+    assert.equal(match.getSnapshot().phase, 'Simulating');
+    assert.ok(body(match).velocity.x < 0);
+    match.advance(config.fixedStep);
+    assert.ok(body(match).velocity.x < 0);
 });
