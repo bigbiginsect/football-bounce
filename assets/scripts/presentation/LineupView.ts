@@ -1,4 +1,4 @@
-import { Canvas, Camera, Color, Graphics, Label, Mask, Node, Sprite, SpriteFrame,
+import { Camera, Color, Graphics, Label, Mask, Node, Sprite, SpriteFrame,
     UITransform, Vec3, isValid } from 'cc';
 import type { ConditionSession, PlayerState, Vector2Data } from '../core/GameState';
 import type { PlayerCatalog } from '../core/PlayerCatalog';
@@ -6,7 +6,7 @@ import { getPlayerTemplate, playerAuraBonuses, playerRarityPresentation } from '
 import { formationDefinitions, formationPositions } from '../core/Lineup';
 import type { FormationId } from '../core/Lineup';
 import type { LineupDraftSnapshot, LineupEdit } from '../application/LineupEditor';
-import { drawConditionBadge, PlayerInfoView } from './PlayerInfoView';
+import { avatarName, drawConditionBadge, PlayerInfoView } from './PlayerInfoView';
 
 /** 720×1280 设计坐标中的交互初值，按试玩调整，不改变规则层。 */
 export const lineupInteraction = Object.freeze({
@@ -17,6 +17,8 @@ export const lineupInteraction = Object.freeze({
 });
 const viewportHeight = lineupInteraction.viewportTop - lineupInteraction.viewportBottom;
 const viewportCenterY = (lineupInteraction.viewportTop + lineupInteraction.viewportBottom) / 2;
+const firstBenchRowDepth = lineupInteraction.viewportTop - lineupInteraction.benchFirstY + lineupInteraction.benchCardHeight / 2;
+const footerActionY = -568;
 type Source = { kind: 'bench'; templateId: string }
     | { kind: 'slot'; slot: number; templateId: string };
 type Touch = { id: number; start: Vector2Data; last: Vector2Data; source?: Source;
@@ -26,13 +28,19 @@ type Touch = { id: number; start: Vector2Data; last: Vector2Data; source?: Sourc
 /** 唯一赛前页面；内容连续滚动，阵容只通过 LineupEditor 修改。 */
 export class LineupView {
     readonly root: Node;
-    private readonly camera: Camera;
+    private readonly header: Node;
+    private readonly footer: Node;
+    private readonly headerBackground: Node;
+    private readonly footerBackground: Node;
+    private readonly menuButton?: Node;
+    private readonly viewport: UITransform;
     private readonly content: Node;
     private readonly title: Label;
     private readonly subtitle: Label;
     private readonly benchTitle: Label;
     private readonly confirmLabel: Label;
     private readonly backButton: Node;
+    private readonly confirmButton: Node;
     private readonly targetRing: Graphics;
     private readonly info: PlayerInfoView;
     private snapshot!: LineupDraftSnapshot;
@@ -41,20 +49,22 @@ export class LineupView {
     private readonly benchCards: Node[] = [];
     private readonly formationButtons: { id: FormationId; node: Node }[] = [];
     private scrollOffset = 0;
+    private verticalExtra = 0;
+    private viewportWidth: number = lineupInteraction.viewportWidth;
+    private benchColumns: number = lineupInteraction.benchColumns;
+    private benchColumnStep: number = lineupInteraction.benchColumnStep;
+    private scrollScale = 1;
     private touch?: Touch;
     private ghost?: Node;
 
-    constructor(parent: Node, private readonly catalog: PlayerCatalog,
+    constructor(parent: Node, private readonly camera: Camera, private readonly catalog: PlayerCatalog,
         private readonly portraits: ReadonlyMap<string, SpriteFrame>,
         private readonly submit: (edit: LineupEdit) => void,
         private readonly conditions: ConditionSession = { seed: 0, randomState: 0, values: {} },
         exit?: () => void) {
-        const camera = parent.getComponent(Canvas)?.cameraComponent;
-        if (!camera) throw new Error('阵容视图需要 Canvas 相机');
-        this.camera = camera;
         this.root = this.node(parent, 'LineupScreen', 720, 1280);
-        this.panel(this.root, 'Background', 720, 1280, 0, 0, new Color(9, 27, 37), 0);
         const viewport = this.node(this.root, 'LineupViewport', lineupInteraction.viewportWidth, viewportHeight);
+        this.viewport = viewport.getComponent(UITransform)!;
         viewport.setPosition(0, viewportCenterY);
         const mask = viewport.addComponent(Mask); mask.type = Mask.Type.GRAPHICS_RECT;
         this.content = this.node(viewport, 'LineupContent', lineupInteraction.viewportWidth, viewportHeight);
@@ -65,17 +75,48 @@ export class LineupView {
         this.label(this.content, '轻点查看信息 · 拖到位置后松手换人', 0, -266, 17, 640);
         this.targetRing = this.node(this.content, 'DropTarget', lineupInteraction.viewportWidth, viewportHeight).addComponent(Graphics);
         // 固定标题/操作区与拖动头像均在滚动遮罩之外。
-        this.panel(this.root, 'Header', 720, 170, 0, 555, new Color(12, 37, 49), 0);
-        this.title = this.label(this.root, '', 0, 585, 35, 680);
-        this.subtitle = this.label(this.root, '', 0, 541, 20, 680);
-        this.label(this.root, '上下滑动浏览 · 长按拖动换人', 0, 501, 18, 650);
-        this.panel(this.root, 'Footer', 720, 110, 0, -585, new Color(12, 37, 49), 0);
-        this.backButton = this.button(-255, -581, 150, '返回蓝队', new Color(48, 72, 88));
-        this.button(77, -581, 470, '', new Color(47, 150, 126));
-        this.confirmLabel = this.label(this.root, '', 77, -581, 25, 460);
-        this.label(this.root, '长按首发可拖动交换站位', 0, -630, 16, 680);
+        this.header = this.node(this.root, 'Header', 720, 170);
+        this.headerBackground = this.panel(this.header, 'HeaderBackground', 720, 170, 0, 555, new Color(12, 37, 49), 0);
+        this.title = this.label(this.header, '', 0, 588, 35, 320);
+        this.subtitle = this.label(this.header, '', 0, 535, 20, 650);
+        this.label(this.header, '上下滑动浏览 · 长按拖动换人', 0, 498, 18, 650);
+        this.footer = this.node(this.root, 'Footer', 720, 110);
+        this.footerBackground = this.panel(this.footer, 'FooterBackground', 720, 110, 0, -585, new Color(12, 37, 49), 0);
+        this.backButton = this.button(this.footer, -255, footerActionY, 150, '返回蓝队', new Color(48, 72, 88));
+        this.confirmButton = this.button(this.footer, 0, footerActionY, 470, '', new Color(47, 150, 126));
+        this.confirmLabel = this.label(this.confirmButton, '', 0, 0, 25, 438);
+        this.label(this.footer, '长按首发可拖动交换站位', 0, -618, 16, 650);
         this.info = new PlayerInfoView(this.root, catalog, portraits);
-        if (exit) this.button(-260, 624, 170, '返回菜单', new Color(48, 72, 88)).on(Node.EventType.TOUCH_END, exit);
+        if (exit) {
+            this.menuButton = this.button(this.header, -256, 588, 156, '返回菜单', new Color(48, 72, 88));
+            this.menuButton.on(Node.EventType.TOUCH_END, exit);
+        }
+        const { width, height } = parent.getComponent(UITransform)!;
+        this.resize(width, height);
+    }
+
+    resize(width: number, height: number): void {
+        this.clearGesture();
+        this.verticalExtra = (height - 1280) / 2;
+        this.viewportWidth = Math.min(1024, Math.max(664, width - 28));
+        this.benchColumns = Math.min(6, Math.max(lineupInteraction.benchColumns,
+            Math.floor((this.viewportWidth - 52) / lineupInteraction.benchColumnStep)));
+        this.benchColumnStep = Math.min(180, Math.max(lineupInteraction.benchColumnStep,
+            (this.viewportWidth - 52) / this.benchColumns));
+        const availableHeight = viewportHeight + 2 * this.verticalExtra;
+        // 短屏只缩紧滚动区，确保首行候补与首发区在首屏可见。
+        this.scrollScale = Math.min(1, (availableHeight - 12) / firstBenchRowDepth);
+        this.header.setPosition(0, this.verticalExtra);
+        this.footer.setPosition(0, -this.verticalExtra);
+        this.headerBackground.setScale(width / 720, 1, 1);
+        this.footerBackground.setScale(width / 720, 1, 1);
+        this.menuButton?.setPosition(Math.min(-248, -width / 2 + 104), 588);
+        this.viewport.setContentSize(this.viewportWidth, availableHeight);
+        this.root.getComponent(UITransform)!.setContentSize(width, height);
+        this.content.setScale(this.scrollScale, this.scrollScale, 1);
+        this.placeBenchCards();
+        this.info.resize();
+        this.setScroll(this.scrollOffset);
     }
 
     setDraft(snapshot: LineupDraftSnapshot): void {
@@ -90,6 +131,7 @@ export class LineupView {
             : '第 2 步 / 2 · 布置红队的 5 个位置';
         this.confirmLabel.string = snapshot.singleSide ? '确认阵容 · 准备比赛' : snapshot.side === 'blue' ? '确认蓝队 →' : '确认红队 · 开始比赛';
         this.backButton.active = !snapshot.singleSide && snapshot.side === 'red';
+        this.confirmButton.setPosition(this.backButton.active ? 77 : 0, footerActionY);
         this.benchTitle.string = '候补仓库 · ' + snapshot.bench.length + ' 人';
         this.slotPoints = formationPositions(snapshot.formationId, 'blue').map(point => ({
             x: point.x * 90, y: 102 + (point.y + 3) * 170,
@@ -110,15 +152,16 @@ export class LineupView {
             card.setPosition(this.slotPoints[slot].x, this.slotPoints[slot].y);
             this.slotCards.push(card);
         });
-        snapshot.bench.forEach((id, index) => {
-            const card = this.playerCard(this.content, id, false);
-            card.setPosition((index % lineupInteraction.benchColumns - (lineupInteraction.benchColumns - 1) / 2)
-                * lineupInteraction.benchColumnStep,
-                lineupInteraction.benchFirstY - Math.floor(index / lineupInteraction.benchColumns) * lineupInteraction.rowStep);
-            this.benchCards.push(card);
-        });
+        for (const id of snapshot.bench) this.benchCards.push(this.playerCard(this.content, id, false));
+        this.placeBenchCards();
         this.targetRing.node.setSiblingIndex(this.content.children.length - 1);
         this.setScroll(this.scrollOffset);
+    }
+    private placeBenchCards(): void {
+        this.benchCards.forEach((card, index) => {
+            card.setPosition((index % this.benchColumns - (this.benchColumns - 1) / 2) * this.benchColumnStep,
+                lineupInteraction.benchFirstY - Math.floor(index / this.benchColumns) * lineupInteraction.rowStep);
+        });
     }
 
     touchStart(id: number, screenPoint: Vector2Data): boolean {
@@ -128,10 +171,10 @@ export class LineupView {
             this.touch = { id, start: point, last: point, mode: 'modal', heldSeconds: 0,
                 close: this.info.hitClose(point) }; return true;
         }
-        if (point.y >= -617 && point.y <= -545) {
-            const button = point.x >= -330 && point.x <= -180 && this.snapshot.side === 'red' ? 'back'
-                : point.x >= -160 && point.x <= 313 ? 'confirm' : undefined;
-            if (button) this.touch = { id, start: point, last: point, mode: 'button', heldSeconds: 0, button };
+        const button = this.hitsFooterButton(this.backButton, point) ? 'back'
+            : this.hitsFooterButton(this.confirmButton, point) ? 'confirm' : undefined;
+        if (button) {
+            this.touch = { id, start: point, last: point, mode: 'button', heldSeconds: 0, button };
             return true;
         }
         if (!this.insideViewport(point)) return true;
@@ -171,9 +214,9 @@ export class LineupView {
         if (touch.mode !== 'drag') return;
         const { viewportTop, viewportBottom, edgeSize, maxEdgeSpeed } = lineupInteraction;
         const point = touch.last;
-        if (Math.abs(point.x) > lineupInteraction.viewportWidth / 2) return;
-        const top = Math.max(0, Math.min(1, (point.y - (viewportTop - edgeSize)) / edgeSize));
-        const bottom = Math.max(0, Math.min(1, (viewportBottom + edgeSize - point.y) / edgeSize));
+        if (Math.abs(point.x) > this.viewportWidth / 2) return;
+        const top = Math.max(0, Math.min(1, (point.y - (viewportTop + this.verticalExtra - edgeSize)) / edgeSize));
+        const bottom = Math.max(0, Math.min(1, (viewportBottom - this.verticalExtra + edgeSize - point.y) / edgeSize));
         // 卡顿单帧限位，避免拖动时内容突然跳过目标。
         this.setScroll(this.scrollOffset + (bottom - top) * maxEdgeSpeed * Math.min(deltaSeconds, 0.05));
         this.showTarget(this.hitSlot(point));
@@ -189,7 +232,11 @@ export class LineupView {
             return;
         }
         if (touch.mode === 'button' && shortTap) {
-            this.submit({ type: touch.button === 'back' ? 'BackToBlue' : 'ConfirmSide' }); return;
+            const back = touch.button === 'back';
+            if (this.hitsFooterButton(back ? this.backButton : this.confirmButton, point)) {
+                this.submit({ type: back ? 'BackToBlue' : 'ConfirmSide' });
+            }
+            return;
         }
         if (touch.mode === 'pending' && shortTap) {
             if (touch.source) {
@@ -226,35 +273,49 @@ export class LineupView {
     }
     private setScroll(offset: number): void {
         this.scrollOffset = Math.max(0, Math.min(this.maxScroll(), offset));
-        this.content.setPosition(0, -viewportCenterY + this.scrollOffset);
+        this.content.setPosition(0, this.contentOriginY - viewportCenterY);
+    }
+    private get contentOriginY(): number {
+        // 等比缩放时，以遮罩上沿为锚点，再叠加滚动偏移。
+        return this.verticalExtra + (1 - this.scrollScale) * lineupInteraction.viewportTop + this.scrollOffset;
+    }
+    private toContent(point: Vector2Data): Vector2Data {
+        return { x: point.x / this.scrollScale, y: (point.y - this.contentOriginY) / this.scrollScale };
     }
     private maxScroll(): number {
-        const rows = Math.ceil(this.benchCards.length / lineupInteraction.benchColumns);
+        const rows = Math.ceil(this.benchCards.length / this.benchColumns);
         const bottom = rows > 0 ? lineupInteraction.benchFirstY - (rows - 1) * lineupInteraction.rowStep
             - lineupInteraction.benchCardHeight / 2 - 12 : -280;
-        return Math.max(0, lineupInteraction.viewportBottom - bottom);
+        return Math.max(0, (lineupInteraction.viewportTop - bottom) * this.scrollScale - (viewportHeight + 2 * this.verticalExtra));
     }
     private insideViewport(point: Vector2Data): boolean {
-        return Math.abs(point.x) <= lineupInteraction.viewportWidth / 2
-            && point.y >= lineupInteraction.viewportBottom && point.y <= lineupInteraction.viewportTop;
+        return Math.abs(point.x) <= this.viewportWidth / 2
+            && point.y >= lineupInteraction.viewportBottom - this.verticalExtra
+            && point.y <= lineupInteraction.viewportTop + this.verticalExtra;
+    }
+    private hitsFooterButton(button: Node, point: Vector2Data): boolean {
+        if (!button.active) return false;
+        const { width, height } = button.getComponent(UITransform)!;
+        return Math.abs(point.x - button.position.x) <= width / 2
+            && Math.abs(point.y + this.verticalExtra - button.position.y) <= height / 2;
     }
     private hitSlot(point: Vector2Data): number | null {
         if (!this.insideViewport(point)) return null;
-        const y = point.y - this.scrollOffset;
-        const slot = this.slotPoints.findIndex(p => Math.abs(point.x - p.x) <= 60 && Math.abs(y - p.y) <= 56);
+        const { x, y } = this.toContent(point);
+        const slot = this.slotPoints.findIndex(p => Math.abs(x - p.x) <= 60 && Math.abs(y - p.y) <= 56);
         return slot < 0 ? null : slot;
     }
     private hitSource(point: Vector2Data): Source | undefined {
         const slot = this.hitSlot(point);
         if (slot !== null) return { kind: 'slot', slot, templateId: this.snapshot[this.snapshot.side][slot] };
-        const y = point.y - this.scrollOffset;
-        const index = this.benchCards.findIndex(card => Math.abs(point.x - card.position.x) <= lineupInteraction.benchCardWidth / 2
+        const { x, y } = this.toContent(point);
+        const index = this.benchCards.findIndex(card => Math.abs(x - card.position.x) <= lineupInteraction.benchCardWidth / 2
             && Math.abs(y - card.position.y) <= lineupInteraction.benchCardHeight / 2);
         return index < 0 ? undefined : { kind: 'bench', templateId: this.snapshot.bench[index] };
     }
     private hitFormation(point: Vector2Data): FormationId | null {
-        const y = point.y - this.scrollOffset;
-        return this.formationButtons.find(item => Math.abs(point.x - item.node.position.x) <= 90
+        const { x, y } = this.toContent(point);
+        return this.formationButtons.find(item => Math.abs(x - item.node.position.x) <= 90
             && Math.abs(y - item.node.position.y) <= 25)?.id ?? null;
     }
     private placeGhost(point: Vector2Data): void {
@@ -274,16 +335,16 @@ export class LineupView {
         return { x: local.x, y: local.y };
     }
     private drawPitch(): void {
-        this.panel(this.content, 'PitchFrame', 660, 600, 0, 96, new Color(18, 57, 52), 24);
-        const pitch = this.panel(this.content, 'Pitch', 620, 560, 0, 96, new Color(34, 124, 82), 12);
+        const frame = this.panel(this.content, 'PitchFrame', 660, 600, 0, 96, new Color(18, 57, 52), 24);
+        const pitch = this.panel(frame, 'Pitch', 620, 560, 0, 0, new Color(34, 124, 82), 12);
         const art = pitch.getComponent(Graphics)!;
         art.fillColor = new Color(28, 106, 74);
         for (let i = 0; i < 8; i += 2) { art.rect(-300, -270 + i * 67.5, 600, 67.5); art.fill(); }
         art.strokeColor = new Color(193, 239, 206, 160); art.lineWidth = 3;
         art.rect(-300, -270, 600, 540); art.rect(-125, -270, 250, 70); art.stroke();
         art.moveTo(-300, 270); art.lineTo(300, 270); art.stroke();
-        this.label(this.content, '↑ 进攻方向', 0, 377, 18, 250);
-        this.label(this.content, '己方球门', 0, -168, 16, 250);
+        this.label(frame, '↑ 进攻方向', 0, 286, 16, 250, 26);
+        this.label(frame, '己方球门', 0, -286, 16, 250, 26);
     }
     private playerCard(parent: Node, id: string, field: boolean): Node {
         const template = getPlayerTemplate(this.catalog, id); const frame = this.portraits.get(id);
@@ -305,11 +366,12 @@ export class LineupView {
         } else {
             const art = avatar.addComponent(Graphics); art.fillColor = new Color(24, 91, 104);
             art.circle(0, 0, size / 2); art.fill();
-            this.label(avatar, template.name, 0, 0, template.name.length > 4 ? 13 : 16, size - 8);
+            const name = avatarName(template.name);
+            this.label(avatar, name, 0, 0, name.length > 4 ? 13 : 16,
+                size - 14, Math.round(size * 0.62), new Color(233, 247, 246), true);
         }
-        const name = this.label(card, template.name, 0, field ? -34 : -49, 18, field ? 114 : 136,
+        this.label(card, template.name, 0, field ? -34 : -49, 18, field ? 108 : 134, 28,
             new Color(240, 244, 248));
-        name.overflow = Label.Overflow.SHRINK;
         const condition = this.conditions?.values[id] ?? 'normal';
         if (condition !== 'normal') {
             const badge = this.node(card, 'ConditionBadge', 28, 34);
@@ -318,9 +380,9 @@ export class LineupView {
         }
         return card;
     }
-    private button(x: number, y: number, width: number, name: string, color: Color): Node {
-        const button = this.panel(this.root, name, width, 66, x, y, color, 16);
-        if (name) this.label(button, name, 0, 0, 22, width);
+    private button(parent: Node, x: number, y: number, width: number, name: string, color: Color): Node {
+        const button = this.panel(parent, name, width, 66, x, y, color, 16);
+        if (name) this.label(button, name, 0, 0, 22, width - 16);
         return button;
     }
     private panel(parent: Node, name: string, width: number, height: number,
@@ -335,12 +397,13 @@ export class LineupView {
         const node = new Node(name); node.layer = parent.layer; parent.addChild(node);
         node.addComponent(UITransform).setContentSize(width, height); return node;
     }
-    private label(parent: Node, text: string, x: number, y: number, size: number, width: number,
-        color = new Color(233, 247, 246)): Label {
-        const node = this.node(parent, 'Text', width, size + 16); node.setPosition(x, y);
-        const label = node.addComponent(Label); label.string = text; label.fontSize = size;
+    private label(parent: Node, text: string, x: number, y: number, size: number, width: number, height = size + 12,
+        color = new Color(233, 247, 246), wrap = false): Label {
+        const node = this.node(parent, 'Text', width, height); node.setPosition(x, y);
+        const label = node.addComponent(Label); label.fontSize = size;
         label.lineHeight = size + 4; label.horizontalAlign = Label.HorizontalAlign.CENTER;
         label.verticalAlign = Label.VerticalAlign.CENTER; label.color = color;
+        label.overflow = Label.Overflow.SHRINK; label.enableWrapText = wrap; label.string = text;
         return label;
     }
     dispose(): void { this.clearGesture(); this.info.dispose(); if (isValid(this.root, true)) this.root.destroy(); }

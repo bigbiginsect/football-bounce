@@ -1,4 +1,4 @@
-import { _decorator, Component, EventTouch, input, Input, game, Game, view, ResolutionPolicy,
+import { _decorator, Camera, Canvas, Component, EventTouch, input, Input, game, Game, screen, sys, view, ResolutionPolicy,
     Label, Node, UITransform, JsonAsset, SpriteFrame, assetManager, AssetManager, isValid,
     AudioClip, AudioSource } from 'cc';
 import { LocalMatch } from '../application/LocalMatch';
@@ -16,12 +16,20 @@ import { LineupView } from './LineupView';
 import { MatchFeedbackTracker, MatchOverlay, overlayFor } from './MatchFeedback';
 
 const { ccclass } = _decorator;
+const designWidth = 720;
+const designHeight = 1280;
+const minLayoutWidth = 680;
+const minLayoutHeight = 1120;
 let sessionSequence = 0;
 type SoundCue = 'launch' | 'collision' | 'goal' | 'timeout' | 'finish';
 
 /** 组合应用、输入与视图；比分和阶段只由 LocalMatch 写入。 */
 @ccclass('Boot')
 export class Boot extends Component {
+    private camera!: Camera;
+    private content?: UITransform;
+    private fitWidth?: boolean;
+    private layoutMetrics: readonly number[] = [];
     private config!: PrototypeConfig;
     private catalog!: PlayerCatalog;
     private conditions: ConditionSession = { seed: 0, randomState: 0, values: {} };
@@ -51,9 +59,50 @@ export class Boot extends Component {
     private message = '';
 
     start(): void {
-        view.setDesignResolutionSize(720, 1280, ResolutionPolicy.SHOW_ALL);
+        const camera = this.node.getComponent(Canvas)?.cameraComponent;
+        if (!camera) { this.showStartupError(new Error('启动场景缺少 Canvas 相机')); return; }
+        this.camera = camera;
+        const content = new Node('SafeContent');
+        content.layer = this.node.layer;
+        this.node.addChild(content);
+        this.content = content.addComponent(UITransform);
+        this.content.setContentSize(designWidth, designHeight);
+        view.on('canvas-resize', this.layout, this);
+        this.layout();
         void this.initialize().catch(error => this.showStartupError(error));
     }
+    private readonly layout = (): void => {
+        const content = this.content;
+        if (!content) return;
+        const frame = screen.windowSize;
+        if (frame.width <= 0 || frame.height <= 0) return;
+        const fitWidth = frame.width * designHeight <= frame.height * designWidth;
+        if (fitWidth !== this.fitWidth) {
+            this.fitWidth = fitWidth;
+            view.setDesignResolutionSize(designWidth, designHeight,
+                fitWidth ? ResolutionPolicy.FIXED_WIDTH : ResolutionPolicy.FIXED_HEIGHT);
+        }
+
+        // 优先按安全区实际宽高重排，空间不足以容纳最小布局时再等比缩放内容。
+        const visible = view.getVisibleSize();
+        const safe = sys.getSafeAreaRect(false);
+        const scale = Math.min(1, safe.width / minLayoutWidth, safe.height / minLayoutHeight);
+        if (!(scale > 0)) return;
+        const x = safe.center.x - visible.width / 2;
+        const y = safe.center.y - visible.height / 2;
+        const width = safe.width / scale;
+        const height = safe.height / scale;
+        const metrics = [frame.width, frame.height, width, height, scale, x, y];
+        if (metrics.every((value, index) => value === this.layoutMetrics[index])) return;
+        this.layoutMetrics = metrics;
+        content.node.setPosition(x, y);
+        content.node.setScale(scale, scale, 1);
+        content.setContentSize(width, height);
+        this.gesture?.cancel();
+        this.lan?.resize();
+        this.lineupView?.resize(width, height);
+        this.screen?.resize(width, height);
+    };
     private async initialize(): Promise<void> {
         this.config = freezeConfig(prototypeConfig);
         // 编辑器预览可能早于 resources 目录导入启动，先显式装入该资源包。
@@ -83,7 +132,7 @@ export class Boot extends Component {
         const audioNode = new Node('MatchAudio'); audioNode.layer = this.node.layer; this.node.addChild(audioNode);
         this.audioSource = audioNode.addComponent(AudioSource); this.audioSource.volume = 0.8;
         this.gesture = new LaunchGesture(this.config);
-        this.lan = new LanController(this.node, this.config, this.catalog, this.conditions, {
+        this.lan = new LanController(this.content!.node, this.config, this.catalog, this.conditions, {
             local: () => this.openLineup(),
             choose: (side, conditions) => {
                 this.openLineup(side, conditions);
@@ -115,11 +164,11 @@ export class Boot extends Component {
         try {
             this.physics?.dispose(); this.physics = undefined; this.screen?.dispose(); this.screen = undefined;
             this.lineupView?.dispose(); this.lineupView = undefined;
-            const node = new Node('StartupError'); node.layer = this.node.layer; this.node.addChild(node);
+            const node = new Node('StartupError'); node.layer = this.node.layer; (this.content?.node ?? this.node).addChild(node);
             node.addComponent(UITransform).setContentSize(650, 300);
-            const label = node.addComponent(Label); label.fontSize = 24;
+            const label = node.addComponent(Label); label.fontSize = 24; label.lineHeight = 30;
+            label.overflow = Label.Overflow.SHRINK; label.enableWrapText = true;
             label.string = `原型启动失败\n${String(error)}\n请检查球员资源、配置或 Box2D 模块后重新运行`;
-            label.enableWrapText = true;
             console.error(error);
         } catch (displayError) { console.error(error, displayError); }
     }
@@ -137,7 +186,7 @@ export class Boot extends Component {
         }));
         this.lineups = { blue: team('blue'), red: team('red') };
         this.lineupView?.dispose(); this.lineupView = undefined; this.lineupEditor = undefined;
-        this.screen = new PrototypeView(this.node, this.config, () => this.lan?.rematch(),
+        this.screen = new PrototypeView(this.content!.node, this.camera, this.config, () => this.lan?.rematch(),
             () => this.lan?.rematch(), this.catalog, this.portraitFrames, () => this.lan?.openMenu('已退出房间'));
         this.screen.setPlayers(state);
     }
@@ -150,7 +199,7 @@ export class Boot extends Component {
         this.feedbackOverlay = null; this.feedbackSeconds = 0; this.collisionCooldown = 0;
         this.lineupView?.dispose();
         this.lineupEditor = new LineupEditor(this.catalog, this.config, this.lineups, side);
-        this.lineupView = new LineupView(this.node, this.catalog, this.portraitFrames,
+        this.lineupView = new LineupView(this.content!.node, this.camera, this.catalog, this.portraitFrames,
             edit => this.submitLineup(edit), conditions, () => this.lan?.openMenu());
         this.lineupView.setDraft(this.lineupEditor.getSnapshot());
         this.message = '';
@@ -169,7 +218,7 @@ export class Boot extends Component {
         }
         this.lineups = this.lineupEditor.toMatchLineups();
         this.lineupView?.dispose(); this.lineupView = undefined; this.lineupEditor = undefined;
-        this.screen = new PrototypeView(this.node, this.config, () => {
+        this.screen = new PrototypeView(this.content!.node, this.camera, this.config, () => {
             if (!this.gesture?.preview()) this.reset();
         }, () => this.openLineup(), this.catalog, this.portraitFrames, undefined, () => this.lan?.openMenu());
         this.reset();
@@ -250,7 +299,7 @@ export class Boot extends Component {
         this.paused = false; this.skipFrame = true;
     };
     private readonly hide = (): void => { this.background = true; this.pause(); };
-    private readonly show = (): void => { this.background = false; this.resume(); };
+    private readonly show = (): void => { this.background = false; this.layout(); this.resume(); };
     private listen(): void {
         if (this.listening) return; this.listening = true;
         input.on(Input.EventType.TOUCH_START, this.beginTouch, this);
@@ -343,14 +392,16 @@ export class Boot extends Component {
             ? state.players.find(player => player.instanceId === state.skills.forcedPlayerId) : undefined;
         const networkTitle = this.lan?.side && state.phase === 'Aiming' && !gesture
             ? state.activeOperatorId === this.lan.side ? '轮到你了 · 拖动己方球员发射' : '等待对方操作' : title;
-        this.screen.render(state, gesture, this.message || networkTitle,
-            `第 ${state.turnNumber} 回合 · 先手 ${state.random.firstOperatorId === 'blue' ? '蓝方' : '红方'}`
-            + `${this.lan?.side ? this.lan.side === 'blue' ? ' · 你是蓝队' : ' · 你是红队' : ''}`
-            + `${forcedPlayer ? ' · 仅可操作内马尔' : ''}`
-            + `${status.droppedSeconds > 0.01 ? ' · 卡顿已限步' : ''}`,
+        const turnInfo = `第 ${state.turnNumber} 回合 · 先手 ${state.random.firstOperatorId === 'blue' ? '蓝方' : '红方'}`
+            + (this.lan?.side ? this.lan.side === 'blue' ? ' · 你是蓝队' : ' · 你是红队' : '');
+        const restriction = forcedPlayer ? '仅可操作内马尔' : '';
+        const lag = status.droppedSeconds > 0.01 ? '卡顿已限步' : '';
+        const notices = restriction && lag ? `${restriction} · ${lag}` : restriction || lag;
+        this.screen.render(state, gesture, this.message || networkTitle, notices ? `${turnInfo}\n${notices}` : turnInfo,
             this.physics?.getBallAngle?.() ?? this.remoteBallAngle, this.feedbackOverlay);
     }
     onDestroy(): void {
+        if (this.content) view.off('canvas-resize', this.layout, this);
         this.lan?.dispose();
         this.audioSource?.stop(); this.physics?.dispose(); this.screen?.dispose(); this.lineupView?.dispose();
     }

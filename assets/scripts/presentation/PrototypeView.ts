@@ -1,4 +1,4 @@
-import { Node, UITransform, Graphics, Color, Label, Vec3, isValid, Canvas, Camera,
+import { Node, UITransform, Graphics, Color, Label, Vec3, isValid, Camera,
     Mask, Sprite, SpriteFrame } from 'cc';
 import type { GameState, Vector2Data } from '../core/GameState';
 import type { PrototypeConfig } from '../core/PrototypeConfig';
@@ -7,14 +7,19 @@ import type { PlayerCatalog } from '../core/PlayerCatalog';
 import { getPlayerTemplate, matchPlayerTemplate, playerGameplayValues } from '../core/PlayerCatalog';
 import type { MatchOverlay, MatchSide } from './MatchFeedback';
 import { matchClock, sideLabel } from './MatchFeedback';
-import { drawConditionBadge } from './PlayerInfoView';
+import { avatarName, drawConditionBadge } from './PlayerInfoView';
 
 const pixelsPerMeter = 80;
+const hudBottom = 476;
+const goalMargin = 8;
 /** 位置读取权威状态；本地皮球图案角度读取物理刚体。物理节点不挂在本视图下。 */
 export class PrototypeView {
     readonly root: Node;
     private readonly field: UITransform;
-    private readonly camera: Camera;
+    private readonly header: Node;
+    private readonly footer: Node;
+    private readonly hud: Node;
+    private readonly modeButton?: Node;
     private readonly bodies: Graphics;
     private readonly portraitLayer: Node;
     private readonly portraitNodes = new Map<string, { node: Node; templateId: string }>();
@@ -32,22 +37,20 @@ export class PrototypeView {
     private readonly resultTitle: Label;
     private readonly resultScore: Label;
 
-    constructor(parent: Node, private readonly config: PrototypeConfig, restart: () => void,
+    constructor(parent: Node, private readonly camera: Camera, private readonly config: PrototypeConfig, restart: () => void,
         editLineups: () => void,
         private readonly catalog?: PlayerCatalog, private readonly portraitFrames?: ReadonlyMap<string, SpriteFrame>,
         private readonly networkExit?: () => void, modeMenu?: () => void) {
-        const camera = parent.getComponent(Canvas)?.cameraComponent;
-        if (!camera) throw new Error('球场视图需要 Canvas 的渲染相机');
-        this.camera = camera;
         this.root = this.node(parent, 'Match', 720, 1280);
-        this.headerLabel(this.root, '足球弹弹乐 · 本地双人', 617, 28, 36);
-        this.headerLabel(this.root, '拖动当前行动方球员，向相反方向发射', 584, 18, 26);
-        // 顶部门框最高为 (fieldHeight / 2 + goalDepth) * 80 = 468。
-        // 信息栏下沿放在 480，比分、计时和状态各占一行，避免门框穿过文字。
-        const hud = this.panel(this.root, 'MatchHud', 640, 88, 0, 524, new Color(15, 31, 45, 225), 20);
-        this.score = this.headerLabel(hud, '', 27, 26, 30);
-        this.clock = this.headerLabel(hud, '', -2, 20, 26);
-        this.status = this.headerLabel(hud, '', -29, 19, 24);
+        this.header = this.node(this.root, 'MatchHeader', 680, 0);
+        this.label(this.header, networkExit ? '足球弹弹乐 · 联机对战' : '足球弹弹乐 · 本地双人', 608, 28, 34);
+        this.label(this.header, '拖动当前行动方球员，向相反方向发射', 578, 18, 24);
+        const hudHeight = 88;
+        this.hud = this.panel(this.header, 'MatchHud', 640, hudHeight, 0, hudBottom + hudHeight / 2,
+            new Color(15, 31, 45, 225), 20);
+        this.score = this.label(this.hud, '', 27, 26, 30);
+        this.clock = this.label(this.hud, '', -2, 20, 26);
+        this.status = this.label(this.hud, '', -29, 19, 24);
         const field = this.node(this.root, 'Field', config.fieldWidth * pixelsPerMeter, config.fieldHeight * pixelsPerMeter);
         this.field = field.getComponent(UITransform)!;
         const g = field.addComponent(Graphics);
@@ -69,14 +72,16 @@ export class PrototypeView {
         this.bodies = this.node(field, 'Bodies', w, h).addComponent(Graphics);
         this.portraitLayer = this.node(field, 'Portraits', w, h);
         this.aim = this.node(field, 'Aim', w, h).addComponent(Graphics);
-        this.info = this.label(this.root, '', -478, 19);
-        this.activeRestartButton = this.button(this.root, networkExit ? '退出房间' : '重新开始', 0, -550, networkExit ?? restart, 250);
-        if (modeMenu) this.button(this.root, '切换模式', 255, -550, modeMenu, 170);
+        this.footer = this.node(this.root, 'MatchFooter', 680, 0);
+        const infoHeight = 48;
+        this.info = this.label(this.footer, '', -hudBottom - infoHeight / 2, 19, infoHeight, true);
+        this.activeRestartButton = this.button(this.footer, networkExit ? '退出房间' : '重新开始', 0, -560, networkExit ?? restart, 250);
+        if (modeMenu) this.modeButton = this.button(this.footer, '切换模式', 255, -560, modeMenu, 170);
 
         this.eventPanel = this.panel(this.root, 'EventFeedback', 520, 174, 0, 20,
             new Color(18, 30, 39, 238), 22);
         this.eventTitle = this.label(this.eventPanel, '', 28, 40);
-        this.eventDetail = this.label(this.eventPanel, '', -30, 25);
+        this.eventDetail = this.label(this.eventPanel, '', -30, 25, 60, true);
         this.eventPanel.active = false;
 
         this.resultPanel = this.panel(this.root, 'MatchResult', 590, 370, 0, 12,
@@ -87,7 +92,34 @@ export class PrototypeView {
         this.button(this.resultPanel, '再来一局', -137, -112, restart, 240);
         this.button(this.resultPanel, networkExit ? '退出房间' : '调整阵容', 137, -112, networkExit ?? editLineups, 240);
         this.resultPanel.active = false;
-        this.label(this.root, `${config.version} · 标准模式 3 分钟 · 每队 5 人`, -612, 17);
+        this.label(this.footer, `${config.version} · 标准模式 3 分钟 · 每队 5 人`, -613, 17);
+        const { width, height } = parent.getComponent(UITransform)!;
+        this.resize(width, height);
+    }
+    resize(width: number, height: number): void {
+        const extra = (height - 1280) / 2;
+        this.root.getComponent(UITransform)!.setContentSize(width, height);
+        this.header.setPosition(0, extra);
+        this.footer.setPosition(0, -extra);
+        this.modeButton?.setPosition(Math.min(width, 820) / 2 - 105, -560);
+        const textWidth = Math.min(width - 40, 820);
+        this.resizeTextRow(this.header, textWidth);
+        this.resizeTextRow(this.footer, textWidth);
+        this.resizeTextRow(this.hud, Math.min(width - 80, 760));
+        this.drawPanel(this.hud, 20);
+        const goalEdge = (this.config.fieldHeight / 2 + this.config.goalDepth) * pixelsPerMeter;
+        // 两侧留出瞄准空间，上下留出门框与文字之间的间隔。
+        const scale = Math.min((width - 80) / this.field.width, (hudBottom + extra - goalMargin) / goalEdge);
+        this.field.node.setScale(scale, scale, 1);
+    }
+    private resizeTextRow(row: Node, width: number): void {
+        const rect = row.getComponent(UITransform)!;
+        rect.setContentSize(width, rect.height);
+        for (const child of row.children) {
+            if (!child.getComponent(Label)) continue;
+            const label = child.getComponent(UITransform)!;
+            label.setContentSize(width - 24, label.height);
+        }
     }
     private drawGrass(g: Graphics, width: number, height: number): void {
         // 横向修剪条纹和细草纹只绘制一次；固定种子避免每次重开时草地外观跳变。
@@ -163,31 +195,30 @@ export class PrototypeView {
     private panel(parent: Node, name: string, width: number, height: number, x: number, y: number,
         color: Color, radius: number): Node {
         const node = this.node(parent, name, width, height); node.setPosition(x, y);
-        const graphics = node.addComponent(Graphics); graphics.fillColor = color;
-        graphics.roundRect(-width / 2, -height / 2, width, height, radius); graphics.fill();
+        node.addComponent(Graphics).fillColor = color;
+        this.drawPanel(node, radius);
         return node;
     }
-    private label(parent: Node, text: string, y: number, size: number): Label {
-        const node = this.node(parent, 'Text', 690, 90); node.setPosition(0, y);
-        const label = node.addComponent(Label); label.string = text; label.fontSize = size;
-        label.lineHeight = size + 8; label.horizontalAlign = Label.HorizontalAlign.CENTER;
-        label.verticalAlign = Label.VerticalAlign.CENTER; label.color = new Color(235, 244, 242);
-        return label;
+    private drawPanel(node: Node, radius: number): void {
+        const { width, height } = node.getComponent(UITransform)!;
+        const graphics = node.getComponent(Graphics)!;
+        graphics.clear();
+        graphics.roundRect(-width / 2, -height / 2, width, height, radius); graphics.fill();
     }
-    private headerLabel(parent: Node, text: string, y: number, size: number, height: number): Label {
-        const label = this.label(parent, text, y, size);
-        label.node.getComponent(UITransform)!.setContentSize(
-            parent.getComponent(UITransform)!.width - 24, height);
-        label.lineHeight = size + 4;
-        // 长技能/力度提示保持在自己的行内，不换行压住计时或球门。
-        label.enableWrapText = false; label.overflow = Label.Overflow.SHRINK;
+    private label(parent: Node, text: string, y: number, size: number, height = size + 8, wrap = false,
+        width = parent.getComponent(UITransform)!.width - 24): Label {
+        const node = this.node(parent, 'Text', width, height); node.setPosition(0, y);
+        const label = node.addComponent(Label); label.fontSize = size;
+        label.lineHeight = size + 4; label.horizontalAlign = Label.HorizontalAlign.CENTER;
+        label.verticalAlign = Label.VerticalAlign.CENTER; label.color = new Color(235, 244, 242);
+        label.overflow = Label.Overflow.SHRINK; label.enableWrapText = wrap; label.string = text;
         return label;
     }
     private button(parent: Node, text: string, x: number, y: number, action: () => void, width: number): Node {
         const node = this.node(parent, text, width, 62); node.setPosition(x, y);
         const g = node.addComponent(Graphics); g.fillColor = new Color(45, 69, 94);
         g.roundRect(-width / 2, -31, width, 62, 12); g.fill();
-        const label = this.label(node, text, 0, 22); label.node.getComponent(UITransform)!.setContentSize(width, 62);
+        this.label(node, text, 0, 22);
         node.on(Node.EventType.TOUCH_END, action);
         return node;
     }
@@ -214,9 +245,10 @@ export class PrototypeView {
             } else {
                 const placeholder = node.addComponent(Graphics); placeholder.fillColor = new Color(15, 55, 66, 215);
                 placeholder.circle(0, 0, diameter / 2); placeholder.fill();
-                const text = this.label(node, template.name, 0, template.name.length > 5 ? 8 : 10);
-                text.node.getComponent(UITransform)!.setContentSize(diameter - 3, diameter - 3);
-                text.enableWrapText = true; text.lineHeight = text.fontSize + 1;
+                const name = avatarName(template.name);
+                const text = this.label(node, name, 0, name.length > 5 ? 8 : 10,
+                    Math.round(diameter * 0.62), true, diameter - 8);
+                text.lineHeight = text.fontSize + 1;
             }
             this.portraitNodes.set(player.instanceId, { node, templateId: player.templateId });
         }
@@ -300,15 +332,15 @@ export class PrototypeView {
         const activeSide = state.activeOperatorId as MatchSide;
         const turnSeconds = Math.max(0, Math.ceil(state.clock.turnRemainingMs / 1000));
         const warning = state.phase === 'Aiming' && turnSeconds <= 5;
+        const finished = state.phase === 'Finished';
         this.score.string = `蓝  ${state.score.blue ?? 0}  :  ${state.score.red ?? 0}  红`;
         this.clock.string = `比赛 ${matchClock(state.clock.remainingMs)}`
-            + (state.phase === 'Aiming' ? `　·　回合 ${turnSeconds} 秒` : '　·　运动中');
+            + (state.phase === 'Aiming' ? `　·　回合 ${turnSeconds} 秒` : finished ? '' : '　·　运动中');
         this.clock.color = warning ? new Color(255, 115, 92) : new Color(210, 226, 231);
         this.status.string = status;
         this.status.color = warning ? new Color(255, 164, 80)
             : activeSide === 'blue' ? new Color(115, 196, 255) : new Color(255, 143, 139);
         this.info.string = info;
-        const finished = state.phase === 'Finished';
         this.activeRestartButton.active = !finished;
         this.resultPanel.active = finished;
         if (finished) {

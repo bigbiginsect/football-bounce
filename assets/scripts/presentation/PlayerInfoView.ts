@@ -9,6 +9,11 @@ const infoFooterCenter = { x: 0, y: -500 } as const;
 const crystalColors = [[49, 192, 113], [46, 174, 226], [153, 104, 222],
     [237, 174, 59], [230, 67, 80]] as const;
 
+/** 占位头像用球员名的主称呼，卡片与详情标题仍显示完整姓名。 */
+export function avatarName(name: string): string {
+    return name.replace(/\s*(?:（[^（）]+）|\([^()]+\))$/u, '').trim() || name;
+}
+
 /** 卡片、详情与比赛共用的切面箭头徽章；平稳状态不绘制图标。 */
 export function drawConditionBadge(g: Graphics, condition: PlayerCondition, x: number, y: number, size: number): void {
     if (condition === 'normal') return;
@@ -41,9 +46,22 @@ export function drawConditionBadge(g: Graphics, condition: PlayerCondition, x: n
 /** 信息卡复用原视觉；不处理阵容命令或页面导航。 */
 export class PlayerInfoView {
     private infoPanel?: Node;
+    private infoLayout?: Node;
     constructor(private readonly root: Node, private readonly catalog: PlayerCatalog,
         private readonly portraits: ReadonlyMap<string, SpriteFrame>) {}
     get isOpen(): boolean { return Boolean(this.infoPanel); }
+    resize(): void {
+        if (!this.infoPanel) return;
+        const { width, height } = this.root.getComponent(UITransform)!;
+        this.infoPanel.getComponent(UITransform)!.setContentSize(width, height);
+        const scale = Math.min(1.15, (width - 40) / 680, (height - 80) / 1200);
+        this.infoLayout?.setScale(scale, scale, 1);
+        const shade = this.infoPanel.getComponent(Graphics)!;
+        shade.clear();
+        shade.fillColor = new Color(3, 15, 20, 220);
+        shade.rect(-width / 2, -height / 2, width, height);
+        shade.fill();
+    }
     show(templateId: string, condition: PlayerCondition = 'normal',
         aura: Readonly<Partial<Record<'power' | 'precision' | 'curve', number>>> = {}): void {
         this.close();
@@ -53,11 +71,11 @@ export class PlayerInfoView {
         const rarity = new Color(r, g, b);
         const overall = this.overall(values);
         const overlay = this.node(this.root, `Info-${templateId}`, 720, 1280); overlay.setSiblingIndex(this.root.children.length - 1);
-        const shade = overlay.addComponent(Graphics); shade.fillColor = new Color(3, 15, 20, 220);
-        shade.rect(-360, -640, 720, 1280); shade.fill();
+        overlay.addComponent(Graphics);
+        this.infoLayout = this.node(overlay, 'InfoLayout', 680, 1200);
 
-        this.panel(overlay, 'InfoShadow', 680, 1170, 0, -9, new Color(4, 23, 29, 230), 34);
-        const card = this.panel(overlay, 'InfoCard', 672, 1170, 0, 0, new Color(235, 244, 235), 32);
+        this.panel(this.infoLayout, 'InfoShadow', 680, 1170, 0, -9, new Color(4, 23, 29, 230), 34);
+        const card = this.panel(this.infoLayout, 'InfoCard', 672, 1170, 0, 0, new Color(235, 244, 235), 32);
         const frame = card.getComponent(Graphics)!; frame.strokeColor = rarity;
         frame.lineWidth = 7; frame.stroke();
 
@@ -85,8 +103,7 @@ export class PlayerInfoView {
             rarity, 18);
         const identityBorder = identity.getComponent(Graphics)!; identityBorder.strokeColor = new Color(255, 207, 148);
         identityBorder.lineWidth = 3; identityBorder.stroke();
-        const identityName = this.label(identity, template.name, -70, 24, 35, 220);
-        identityName.overflow = Label.Overflow.SHRINK;
+        this.label(identity, template.name, -70, 24, 35, 220);
         this.label(identity, '基础评分 0—100 · 状态可突破', -68, -23, 16, 230, new Color(255, 239, 219));
         const rating = this.panel(identity, 'Overall', 92, 96, 137, 0, new Color(194, 84, 37, 210), 14);
         this.label(rating, '综合', 0, 24, 16, 82, new Color(255, 229, 202));
@@ -95,9 +112,8 @@ export class PlayerInfoView {
         const quipPanel = this.panel(card, 'Quip', 402, 94, 102, 276, new Color(249, 252, 244), 17);
         const quipBorder = quipPanel.getComponent(Graphics)!; quipBorder.strokeColor = new Color(203, 217, 205);
         quipBorder.lineWidth = 2; quipBorder.stroke();
-        const quip = this.label(quipPanel, `“${template.quip}”`, 0, 0, 20, 370, new Color(38, 62, 74));
-        quip.enableWrapText = true; quip.lineHeight = 27; quip.overflow = Label.Overflow.SHRINK;
-        quip.node.getComponent(UITransform)?.setContentSize(370, 76);
+        const quip = this.label(quipPanel, `“${template.quip}”`, 0, 0, 20, 370, new Color(38, 62, 74), 76, true);
+        quip.lineHeight = 27;
 
         this.label(card, '能力属性', -252, 204, 23, 150, new Color(35, 80, 83));
         this.label(card, '属性条在100封顶', 220, 204, 16, 190, new Color(102, 128, 122));
@@ -112,7 +128,7 @@ export class PlayerInfoView {
             const badge = this.node(mental, 'ConditionBadge', 34, 42); badge.setPosition(-102, 22);
             drawConditionBadge(badge.addComponent(Graphics), condition, 0, 0, 32);
         }
-        this.label(mental, status.name, condition === 'normal' ? 0 : 20, 23, 24, 218, new Color(sr, sg, sb));
+        this.label(mental, status.name, condition === 'normal' ? 0 : 24, 23, 24, 204, new Color(sr, sg, sb));
         this.label(mental, condition === 'normal' ? '属性不变' : `力量 / 精准 / 弧度 ${condition === 'up' ? '+20%' : '-20%'}`,
             0, -11, 16, 280, new Color(50, 78, 86));
         this.label(mental, '本次启动固定 · 重量/心理不变', 0, -36, 13, 280, new Color(92, 111, 119));
@@ -122,16 +138,13 @@ export class PlayerInfoView {
         skillsGraphic.lineWidth = 3; skillsGraphic.stroke();
         this.skillIcon(skills, -242, 0);
         const skill = playerSkillPresentation(template);
-        const skillTitle = this.label(skills, skill ? `【${skill.name}】` : '【专属技能】', 52, 48, 23, 420,
+        this.label(skills, skill ? `【${skill.name}】` : '【专属技能】', 52, 48, 23, 420,
             new Color(226, 83, 37));
-        skillTitle.overflow = Label.Overflow.SHRINK;
         const skillText = skill
             ? skill.description
             : '技能系统尚未启用，效果与解锁条件将在后续版本确定。';
-        const description = this.label(skills, skillText, 52, -25, 18, 420, new Color(44, 66, 78));
-        description.enableWrapText = true; description.lineHeight = 25;
-        description.overflow = Label.Overflow.SHRINK;
-        description.node.getComponent(UITransform)?.setContentSize(420, 82);
+        const description = this.label(skills, skillText, 52, -25, 18, 420, new Color(44, 66, 78), 82, true);
+        description.lineHeight = 25;
 
         this.pitchDecoration(card);
         this.panel(card, 'ActionShadow', 316, 72, 0, -507, new Color(13, 91, 38), 19);
@@ -140,11 +153,13 @@ export class PlayerInfoView {
         const footerBorder = footer.getComponent(Graphics)!; footerBorder.strokeColor = new Color(13, 116, 42);
         footerBorder.lineWidth = 4; footerBorder.stroke();
         this.infoPanel = overlay;
+        this.resize();
     }
 
     close(): void {
         if (this.infoPanel && isValid(this.infoPanel, true)) this.infoPanel.destroy();
         this.infoPanel = undefined;
+        this.infoLayout = undefined;
     }
 
     private overall(template: PlayerAttributes): number {
@@ -157,10 +172,10 @@ export class PlayerInfoView {
         const tile = this.panel(parent, `Stat-${name}`, 296, 106, x, y, new Color(250, 253, 249), 16);
         const g = tile.getComponent(Graphics)!; g.strokeColor = new Color(211, 223, 217); g.lineWidth = 2; g.stroke();
         this.statIcon(tile, icon, -111, 14);
-        this.label(tile, name, -55, 27, 20, 72, new Color(34, 59, 73));
-        this.label(tile, String(value), 22, 27, 27, 70, new Color(34, 59, 73));
+        this.label(tile, name, -52, 27, 20, 58, new Color(34, 59, 73));
+        this.label(tile, String(value), 22, 27, 27, 64, new Color(34, 59, 73));
         const delta = value - base;
-        if (delta !== 0) this.label(tile, `（${delta > 0 ? '+' : ''}${delta}）`, 101, 27, 18, 88,
+        if (delta !== 0) this.label(tile, `（${delta > 0 ? '+' : ''}${delta}）`, 102, 27, 18, 84,
             delta > 0 ? new Color(22, 166, 61) : new Color(207, 64, 67));
         const progress = Math.max(0, Math.min(100, value));
         const line = this.node(tile, 'CrystalTrack', 144, 4.5); line.setPosition(-57, -27);
@@ -220,10 +235,11 @@ export class PlayerInfoView {
     }
 
     hitClose(point: Vector2Data): boolean {
-        const top = Math.abs(point.x - infoCloseCenter.x) <= 38
-            && Math.abs(point.y - infoCloseCenter.y) <= 38;
-        const footer = Math.abs(point.x - infoFooterCenter.x) <= 160
-            && Math.abs(point.y - infoFooterCenter.y) <= 40;
+        const scale = this.infoLayout?.scale.x ?? 1;
+        const x = point.x / scale;
+        const y = point.y / scale;
+        const top = Math.abs(x - infoCloseCenter.x) <= 38 && Math.abs(y - infoCloseCenter.y) <= 38;
+        const footer = Math.abs(x - infoFooterCenter.x) <= 160 && Math.abs(y - infoFooterCenter.y) <= 40;
         return top || footer;
     }
 
@@ -362,7 +378,8 @@ export class PlayerInfoView {
             art.circle(0, 0, size / 2); art.fill();
             art.strokeColor = new Color(204, 242, 229); art.lineWidth = Math.max(2, size * 0.035);
             art.circle(0, 0, size / 2 - 2); art.stroke();
-            this.label(avatar, template.name, 0, 0, template.name.length > 5 ? 18 : 22,
+            const name = avatarName(template.name);
+            this.label(avatar, name, 0, 0, name.length > 5 ? 18 : 22,
                 size - 10, new Color(246, 252, 244));
         }
         return avatar;
@@ -385,11 +402,12 @@ export class PlayerInfoView {
         node.addComponent(UITransform).setContentSize(width, height); return node;
     }
     private label(parent: Node, text: string, x: number, y: number, size: number, width: number,
-        color = new Color(235, 247, 244)): Label {
-        const node = this.node(parent, 'Text', width, size + 24); node.setPosition(x, y);
-        const label = node.addComponent(Label); label.string = text; label.fontSize = size; label.lineHeight = size + 5;
+        color = new Color(235, 247, 244), height = size + 12, wrap = false): Label {
+        const node = this.node(parent, 'Text', width, height); node.setPosition(x, y);
+        const label = node.addComponent(Label); label.fontSize = size; label.lineHeight = size + 5;
         label.horizontalAlign = Label.HorizontalAlign.CENTER; label.verticalAlign = Label.VerticalAlign.CENTER;
-        label.color = color; return label;
+        label.overflow = Label.Overflow.SHRINK; label.enableWrapText = wrap;
+        label.color = color; label.string = text; return label;
     }
     dispose(): void { this.close(); }
 }

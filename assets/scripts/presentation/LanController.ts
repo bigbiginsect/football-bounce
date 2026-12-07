@@ -41,6 +41,7 @@ export class LanController {
     constructor(private readonly parent: Node, private readonly config: PrototypeConfig,
         private readonly catalog: PlayerCatalog, private readonly localConditions: ConditionSession,
         private readonly hooks: LanControllerHooks) { this.roomConditions = localConditions; }
+    resize(): void { this.menu?.resize(); }
     openMenu(message = ''): void {
         if (this.disposed) return;
         this.cleanup(); this.hooks.clear(); this.menu?.dispose();

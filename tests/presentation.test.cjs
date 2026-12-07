@@ -64,50 +64,137 @@ const { parsePlayerCatalog, playerGameplayValues, getPlayerTemplate } =
 const config = freezeConfig(prototypeConfig);
 const catalog = parsePlayerCatalog(require('../assets/resources/config/players.json'));
 
-test('联机输入框宿主保留 EditBox 的 Sprite，底色在文字之前的独立子节点绘制', t => {
-  class Graphics { roundRect() {} fill() {} }
-  class Label { static VerticalAlign = { CENTER: 1 }; }
+test('联机输入文字单行居中且两侧留白，底色与 EditBox 的 Sprite 分开绘制', t => {
+  class Graphics { clear() {} roundRect() {} fill() {} }
+  class Label { static HorizontalAlign = { LEFT: 0, CENTER: 1 };
+    static VerticalAlign = { TOP: 0, CENTER: 1 }; static Overflow = { CLAMP: 1, SHRINK: 2 }; }
+  class UITransform {
+    setAnchorPoint(x, y) { this.anchorPoint = { x, y }; }
+    setContentSize(width, height) { this.width = width; this.height = height; }
+  }
   class Sprite {}
   class EditBox {
     static InputFlag = { DEFAULT: 0, PASSWORD: 1 };
-    static InputMode = { SINGLE_LINE: 0 };
+    static InputMode = { ANY: 0, SINGLE_LINE: 1 };
+    inputMode = EditBox.InputMode.ANY;
+    set textLabel(label) {
+      this.valueLabel = label;
+      if (this.inputMode === EditBox.InputMode.ANY) label.verticalAlign = Label.VerticalAlign.TOP;
+    }
+    get textLabel() { return this.valueLabel; }
+    focus() { this.focused = true; }
   }
-  Object.assign(cc, { Graphics, Label, EditBox });
-  t.after(() => { delete cc.Graphics; delete cc.Label; delete cc.EditBox; });
+  Object.assign(cc, { Graphics, Label, EditBox, UITransform, Node: { EventType: { TOUCH_END: 'touch-end' } } });
+  t.after(() => { for (const key of ['Graphics', 'Label', 'EditBox', 'UITransform', 'Node']) delete cc[key]; });
 
   const view = Object.create(LanMenuView.prototype);
-  view.root = { children: [] };
-  view.node = (parent, name) => {
+  view.rows = []; view.buttons = [];
+  view.node = (parent, name, width, height, y) => {
     const node = {
-      name, children: [], components: new Map(),
+      name, parent, position: { x: 0, y }, children: [], components: new Map(), events: new Map(),
       addComponent(Type) {
         const component = new Type();
         component.node = this;
         this.components.set(Type, component);
         return component;
       },
+      getComponent(Type) { return this.components.get(Type); },
+      on(event, listener) { this.events.set(event, listener); },
+      setPosition(x, y) { this.position = { x, y }; },
       set active(enabled) {
         if (enabled && this.components.has(EditBox)) this.addComponent(Sprite);
       },
     };
+    node.addComponent(UITransform).setContentSize(width, height);
     parent.children.push(node);
     return node;
   };
+  const fixture = { children: [] };
+  const parent = view.node(fixture, 'SafeContent', 720, 1280, 0);
+  view.root = view.node(parent, 'ModeMenu', 720, 1280, 0);
 
   for (const [name, length, flag] of [
     ['HostAddress', 22, EditBox.InputFlag.DEFAULT],
     ['AccessKey', 128, EditBox.InputFlag.PASSWORD],
   ]) {
-    const field = view.edit(name, 0, '请输入', length, flag);
-    assert.ok(field.node.components.has(Sprite));
-    assert.ok(!field.node.components.has(Graphics));
-    assert.deepEqual(field.node.children.map(child => child.name), ['Background', 'Value', 'Placeholder']);
-    assert.ok(field.node.children[0].components.has(Graphics));
-    assert.equal(field.textLabel.node, field.node.children[1]);
-    assert.equal(field.placeholderLabel.node, field.node.children[2]);
-    assert.equal(field.inputFlag, flag);
-    assert.equal(field.maxLength, length);
+    const edit = view.edit(name, 0, '请输入', length, flag);
+    const field = edit.node.parent;
+    assert.deepEqual(field.children.map(child => child.name), ['Background', 'Input']);
+    assert.ok(field.children[0].components.has(Graphics));
+    assert.ok(edit.node.components.has(Sprite));
+    assert.ok(!edit.node.components.has(Graphics));
+    assert.ok(edit.node.getComponent(UITransform).width < field.getComponent(UITransform).width);
+    assert.equal(edit.textLabel.node, edit.node.children[0]);
+    assert.equal(edit.placeholderLabel.node, edit.node.children[1]);
+    for (const label of [edit.textLabel, edit.placeholderLabel]) {
+      assert.deepEqual(label.node.getComponent(UITransform).anchorPoint, { x: 0, y: 1 });
+      assert.equal(label.verticalAlign, Label.VerticalAlign.CENTER);
+      assert.equal(label.horizontalAlign, Label.HorizontalAlign.LEFT);
+      assert.equal(label.overflow, Label.Overflow.CLAMP);
+    }
+    field.events.get('touch-end')();
+    assert.equal(edit.focused, true);
+    assert.equal(edit.inputMode, EditBox.InputMode.SINGLE_LINE);
+    assert.equal(edit.inputFlag, flag);
+    assert.equal(edit.maxLength, length);
   }
+  view.rows.length = 0;
+  view.root.children.length = 0;
+  view.showRemote({ create() {}, join() {}, back() {} });
+  const address = view.root.children.find(node => node.name === 'ServerAddress').children[1].getComponent(EditBox);
+  address.string = 'wss://football.example.com/football';
+  const previousY = address.node.parent.position.y;
+  parent.getComponent(UITransform).setContentSize(940, 1120);
+  view.resize();
+  assert.equal(address.string, 'wss://football.example.com/football');
+  assert.equal(address.node.getComponent(UITransform).width, 704);
+  assert.ok(address.node.parent.position.y < previousY);
+  for (const row of view.rows) {
+    assert.ok(Math.abs(row.rect.node.position.y) + row.rect.height / 2 < 560);
+  }
+});
+
+test('切换屏幕比例时窗口保持整幅渲染，交互内容等比适配挖孔后的安全区', t => {
+  const policies = [];
+  let visible = { width: 720, height: 1600 };
+  let safe = { width: 720, height: 1546, center: { x: 360, y: 773 } };
+  cc.ResolutionPolicy = { FIXED_WIDTH: 1, FIXED_HEIGHT: 2 };
+  cc.screen = { windowSize: { width: 1260, height: 2800 } };
+  cc.sys = { getSafeAreaRect: () => safe };
+  cc.view = { getVisibleSize: () => visible,
+    setDesignResolutionSize: (width, height, policy) => policies.push([width, height, policy]) };
+  t.after(() => { for (const key of ['ResolutionPolicy', 'screen', 'sys', 'view']) delete cc[key]; });
+  const boot = new Boot();
+  boot.content = {
+    node: { setPosition(x, y) { this.position = [x, y]; }, setScale(x, y, z) { this.scale = [x, y, z]; } },
+    setContentSize(width, height) { this.size = [width, height]; },
+  };
+  boot.layout();
+  assert.deepEqual(policies, [[720, 1280, cc.ResolutionPolicy.FIXED_WIDTH]]);
+  assert.deepEqual(boot.content.node.position, [0, -27]);
+  assert.deepEqual(boot.content.node.scale, [1, 1, 1]);
+  assert.deepEqual(boot.content.size, [720, 1546]);
+
+  cc.screen.windowSize = { width: 800, height: 1280 };
+  visible = { width: 800, height: 1280 };
+  safe = { width: 800, height: 1240, center: { x: 400, y: 620 } };
+  boot.layout();
+  assert.deepEqual(policies.at(-1), [720, 1280, cc.ResolutionPolicy.FIXED_HEIGHT]);
+  assert.deepEqual(boot.content.node.position, [0, -20]);
+  assert.deepEqual(boot.content.node.scale, [1, 1, 1]);
+  assert.deepEqual(boot.content.size, [800, 1240]);
+
+  safe = { width: 640, height: 1020, center: { x: 417, y: 610 } };
+  boot.layout();
+  const scale = 1020 / 1120;
+  assert.deepEqual(boot.content.node.position, [17, -30]);
+  assert.deepEqual(boot.content.node.scale, [scale, scale, 1]);
+  assert.ok(Math.abs(boot.content.size[0] - 640 / scale) < 1e-8);
+  assert.ok(Math.abs(boot.content.size[1] - 1120) < 1e-8);
+  let repeats = 0;
+  boot.content.setContentSize = () => repeats++;
+  boot.layout();
+  assert.equal(repeats, 0);
 });
 
 function lineupGestureFixture() {
@@ -115,9 +202,13 @@ function lineupGestureFixture() {
   const editor = new LineupEditor(catalog, config);
   const pointNode = (x = 0, y = 0) => ({ position: { x, y }, children: [],
     setPosition(x, y) { this.position = { x, y }; }, setSiblingIndex() {}, destroy() { this.destroyed = true; } });
+  const actionNode = (x, width) => ({ ...pointNode(x, -568), active: true, getComponent: () => ({ width, height: 66 }) });
   view.snapshot = editor.getSnapshot(); view.root = pointNode(); view.content = pointNode(0, 30);
   view.scrollOffset = 0; view.slotCards = []; view.benchCards = []; view.formationButtons = [];
-  view.title = {}; view.subtitle = {}; view.benchTitle = {}; view.confirmLabel = {}; view.backButton = {};
+  view.verticalExtra = 0;
+  view.viewportWidth = 692; view.benchColumns = 4; view.benchColumnStep = 160; view.scrollScale = 1;
+  view.title = {}; view.subtitle = {}; view.benchTitle = {}; view.confirmLabel = {};
+  view.backButton = actionNode(-255, 150); view.confirmButton = actionNode(0, 470);
   view.targetRing = { node: pointNode(), clear() { this.target = null; },
     roundRect(x, y) { this.target = { x, y }; }, stroke() {} };
   view.local = point => point;
@@ -604,6 +695,7 @@ test('最后五秒高亮，事件覆盖层和终局面板按状态互斥显示',
   assert.equal(screen.resultPanel.active, true);
   assert.equal(screen.eventPanel.active, false);
   assert.equal(screen.activeRestartButton.active, false);
+  assert.doesNotMatch(screen.clock.string, /运动中/);
   assert.equal(screen.resultTitle.string, '蓝方获胜');
   assert.match(screen.resultScore.string, /蓝 2 : 1 红/);
 });
@@ -739,11 +831,12 @@ test('圆形头像节点按实例缓存，无头像球员改用姓名徽章', ()
 test('实际统一视图构造仅创建一个滚动页，首发与候补分开且详情复用原视觉', () => {
   class UiNode {
     constructor(name) { this.name = name; this.children = []; this.components = []; this.layer = 1;
-      this.position = { x: 0, y: 0 }; this.valid = true; this.destroying = false; }
+      this.position = { x: 0, y: 0 }; this.valid = true; this.active = true; this.destroying = false; }
     addChild(node) { this.children.push(node); node.parent = this; }
     addComponent(Type) { const component = new Type(); component.node = this; this.components.push(component); return component; }
     getComponent(Type) { return this.components.find(component => component instanceof Type); }
     setPosition(x, y) { this.position = { x, y }; }
+    setScale(x, y, z) { this.scale = { x, y, z }; }
     setSiblingIndex(index) {
       if (!this.parent) return;
       const siblings = this.parent.children; siblings.splice(siblings.indexOf(this), 1); siblings.splice(index, 0, this);
@@ -752,8 +845,9 @@ test('实际统一视图构造仅创建一个滚动页，首发与候补分开�
   }
   cc.Node = UiNode;
   cc.UITransform = class { setContentSize(width, height) { this.size = { width, height }; }
+    get width() { return this.size.width; }
+    get height() { return this.size.height; }
     convertToNodeSpaceAR(point) { return point; } };
-  cc.Canvas = class {};
   cc.Mask = class { static Type = { GRAPHICS_RECT: 1, GRAPHICS_ELLIPSE: 2 }; };
   cc.Sprite = class { static SizeMode = { CUSTOM: 1 }; };
   cc.Label = class { static HorizontalAlign = { CENTER: 1 }; static VerticalAlign = { CENTER: 1 }; static Overflow = { SHRINK: 1 }; };
@@ -761,11 +855,11 @@ test('实际统一视图构造仅创建一个滚动页，首发与候补分开�
     stroke() { (this.strokes ??= []).push({ color: this.strokeColor, end: this.end }); }
     moveTo() {} lineTo(x, y) { this.end = { x, y }; } };
   const parent = new UiNode('Canvas'); parent.addComponent(cc.UITransform).setContentSize(720, 1280);
-  parent.addComponent(cc.Canvas).cameraComponent = { screenToWorld: point => point };
+  const camera = { screenToWorld: point => point };
   const editor = new LineupEditor(catalog, config);
   const conditions = { seed: 11, randomState: 12,
     values: Object.fromEntries(catalog.players.map(player => [player.id, 'up'])) };
-  const view = new LineupView(parent, catalog, new Map(), edit => {
+  const view = new LineupView(parent, camera, catalog, new Map(), edit => {
     if (editor.execute(edit)) view.setDraft(editor.getSnapshot());
   }, conditions);
   view.setDraft(editor.getSnapshot());
@@ -773,7 +867,65 @@ test('实际统一视图构造仅创建一个滚动页，首发与候补分开�
   const viewport = view.root.children.find(node => node.name === 'LineupViewport');
   assert.deepEqual(viewport.getComponent(cc.UITransform).size, { width: 692, height: 1000 });
   assert.ok(viewport.getComponent(cc.Mask));
+  assert.equal(view.confirmLabel.node.parent, view.confirmButton);
+  assert.deepEqual(view.confirmLabel.node.position, { x: 0, y: 0 });
+  assert.equal(view.confirmButton.position.x, 0);
+  const frame = view.content.children.find(node => node.name === 'PitchFrame');
+  for (const labelNode of frame.children.filter(child => child.getComponent(cc.Label))) {
+    const { height } = labelNode.getComponent(cc.UITransform);
+    assert.ok(Math.abs(labelNode.position.y) - height / 2 > 270);
+    assert.ok(Math.abs(labelNode.position.y) + height / 2 <= frame.getComponent(cc.UITransform).height / 2);
+  }
+  const zidane = view.benchCards.find(node => node.name === 'Card-zidane');
+  const avatar = zidane.children.find(node => node.name === 'Avatar');
+  const avatarText = avatar.children.find(child => child.getComponent(cc.Label));
+  assert.equal(avatarText.getComponent(cc.Label).string, '齐祖');
+  assert.ok(zidane.children.some(child => child.getComponent(cc.Label)?.string === '齐祖（齐达内）'));
+  assert.equal(avatarText.getComponent(cc.Label).overflow, cc.Label.Overflow.SHRINK);
+  assert.equal(avatarText.getComponent(cc.Label).enableWrapText, true);
+  assert.ok(avatarText.getComponent(cc.UITransform).width < avatar.getComponent(cc.UITransform).width);
+  view.resize(720, 1600);
+  assert.deepEqual(viewport.getComponent(cc.UITransform).size, { width: 692, height: 1320 });
+  const maxScroll = view.maxScroll();
+  view.touchStart(10, { x: -240, y: -220 }); view.touchEnd(10, { x: -240, y: -220 });
+  assert.equal(view.info.isOpen, true);
+  assert.equal(view.info.infoPanel.getComponent(cc.UITransform).height, 1600);
+  view.info.close();
+  const confirmY = view.confirmButton.position.y + view.footer.position.y;
+  view.touchStart(11, { x: 234, y: confirmY }); view.touchEnd(11, { x: 236, y: confirmY });
+  assert.equal(view.snapshot.side, 'blue');
+  view.touchStart(11, { x: 0, y: confirmY }); view.touchEnd(11, { x: 0, y: confirmY });
+  assert.equal(view.snapshot.side, 'red');
+  assert.equal(view.confirmButton.position.x, 77);
+  view.touchStart(12, { x: -255, y: confirmY }); view.touchEnd(12, { x: -255, y: confirmY });
+  assert.equal(view.snapshot.side, 'blue');
+  view.resize(720, 1280);
+  assert.equal(view.maxScroll() - maxScroll, 320);
   assert.equal(view.slotCards.length, 5); assert.equal(view.benchCards.length, catalog.players.length - 5);
+  const firstCard = view.benchCards[0];
+  view.resize(960, 1280);
+  assert.equal(view.benchColumns, 5);
+  assert.equal(view.benchCards[0], firstCard);
+  assert.equal(view.benchCards[4].position.y, firstCard.position.y);
+  assert.ok(view.benchCards[5].position.y < firstCard.position.y);
+  view.resize(1152, 1280);
+  assert.equal(view.benchColumns, 6);
+  assert.equal(view.benchCards[5].position.y, firstCard.position.y);
+  view.resize(680, 1120);
+  assert.equal(view.benchColumns, 4);
+  const scale = view.content.scale.x;
+  const benchPoint = { x: firstCard.position.x * scale, y: view.contentOriginY + firstCard.position.y * scale };
+  assert.ok(benchPoint.y - 73 * scale > -450);
+  const slot = view.slotPoints[0];
+  assert.equal(view.hitSlot({ x: slot.x * scale, y: view.contentOriginY + slot.y * scale }), 0);
+  view.touchStart(15, benchPoint); view.touchEnd(15, benchPoint);
+  assert.equal(view.info.isOpen, true);
+  const detailScale = view.info.infoLayout.scale.x;
+  assert.ok(detailScale < 1);
+  const detailClose = { x: 296 * detailScale, y: 535 * detailScale };
+  view.touchStart(16, detailClose); view.touchEnd(16, detailClose);
+  assert.equal(view.info.isOpen, false);
+  view.resize(720, 1280);
   const labels = node => node.components.filter(item => typeof item.string === 'string')
     .map(item => item.string).concat(node.children.flatMap(labels));
   const pageText = labels(view.root);
