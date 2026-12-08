@@ -2,15 +2,19 @@
 
 基于 Cocos Creator 3.8.8 / TypeScript 的手机 2D 桌球式足球游戏。
 
-阶段 2 本地双人完整对局已完成（2026-09-23 用户确认收工，stage2-001）：标准模式 3 分钟、蓝红各 5 人、按种子随机先手、20 秒瞄准超时、完整过线进球、进球复位、比分/终局及重新开始均已接入。完整类型检查及 58 项自动化测试通过，用户在 Creator 实际运行后确认“可以玩”并接受阶段交付。阵型由未来玩家选择，本阶段不固定 2-2-1、1-2-2 等分配。
+`main` 当前为 1.5.5，包含本地双人对局、附近房间和远程联机入口。用 Cocos Creator 3.8.8 打开仓库根目录，在 `assets/scenes/Boot.scene` 中运行预览。1.5.5 已通过 Creator 网页实玩、179 项自动化测试和 Android 签名校验。Android 真机手感及双机验收仍在跟踪。 [1.5.5 验证记录](worklogs/2026-12-08-football-rolling/b1.md)
 
-阶段 3 当前为 `players-006` 的 20 名球员，全部配置头像、能力档和可生效技能。赛前采用统一纵向滚动的阵容与候补页面：三个阵型、五名首发及四列候补卡，候补不重复首发；长按 0.2 秒拖动换人或交换首发，边缘自动滚动，轻点查看详情。五类技能为瞄准干扰、命中追加行动、强力发射、瞄准增强、质量增强。重量动量碰撞、立体旋转皮球、四角弹簧、开球违例、三层瞄准线、比赛反馈和原型音效保留；比赛顶部比分、时钟及状态分行，信息栏与上方球门分离。详见 [统一选人记录](worklogs/2026-10-09-unified-lineup-scroll/b3.md)、[球员扩充记录](worklogs/2026-10-10-player-roster-skills-rarity/requirement-gap.md) 和 [顶部覆盖修复](worklogs/2026-09-24-stage3-match-feedback/b2.md)。
+标准模式为 3 分钟、每队 5 人，拥有三个赛前阵型。赛前长按候补拖动换人，轻点查看详情；比赛中反向拖动己方球员瞄准，用第二指横拉瞄准线调整弧度。球员目录有 22 人，包含心理状态及七类技能。 [比赛规则](worklogs/2026-09-22-stage2-local-match/requirement-gap.md) [球员与阵容](docs/player-assets.md)
 
-2026-10-22 分支整合后的完整 TypeScript 5.9.3 检查及 114/114 项自动化测试通过。本批未运行 Creator 试玩；历史统一页面及顶部修复的用户反馈保留在对应记录中，合并后四列候补触控、详情文字、头像、技能手感与顶部布局仍需人工回归。
+## 分支和安装包
 
-阶段 0 已完成：工程重新打开、Creator 编辑器内运行预览与重复启动、完整类型检查和 18 项核心测试均通过。见 [复验记录](worklogs/2026-09-20-stage0-foundation/b2.md)。
+- `main` 保存完整游戏，整合玩法、物理、联机和界面的改动。
+- `codex/player-warehouse` 专门维护球员目录、属性、技能配置和头像。新增或改球员从这里开始，验证后合回 `main`。
+- `apks/` 保存各版本的本机安装包，Git 同步版本清单。 [APK 版本清单](apks/README.md)
 
-- [本次分支整理记录](worklogs/2026-10-22-branch-consolidation/b1.md)：合并前提交、冲突处理、验证与远端清理结果。
+## 开发和试玩
+
+- [分支与版本归档记录](worklogs/2026-10-22-branch-consolidation/b3.md)
 - [开发与验证](docs/development.md)：打开工程、安装依赖、类型检查和独立测试。
 - [阶段 1 试玩与调参](docs/stage1-playtest.md)：操作步骤、人工验收清单、参数默认值与修改方法。
 - [阶段 2 需求与差距](worklogs/2026-09-22-stage2-local-match/requirement-gap.md)：完整对局规则、阵型边界与验收状态。
@@ -19,8 +23,5 @@
 - [协作约定](AGENTS.md)：架构、资源、日志和交付规范。
 - [阶段 0 需求与差距](worklogs/2026-09-20-stage0-foundation/requirement-gap.md)。
 
-阶段 1 与阶段 2 的最终配置及验收依据分别见对应验收结论。当前主线为阶段 3 球员资产与基本体验；Android 首次验证支线仍需在具备工具链的机器开展。
-
-长期分支：`main` 是完整游戏集成主线；`codex/player-warehouse` 是完整工程的球员维护分支。球员数据、头像、属性、技能及必要测试先在 warehouse 开发，验证后合回 main；main 的其他更新也需定期同步到 warehouse。操作流程见 [开发与验证](docs/development.md)。
-
-warehouse 当前开发新增：22人目录、心理状态（启动抽一次的红↑/无/绿↓）、属性±20%及增量显示、齐祖与甜菜半场技能。类型检查与126项自动化测试通过，Creator试玩待执行；技能幅度/概率仍为待确认的可配置假设。见 [施工记录](worklogs/2026-10-22-player-condition-auras/b1.md)。此批尚未合入main。
+- [附近联机试玩](docs/lan-playtest.md)
+- [远程联机试玩](docs/remote-playtest.md)

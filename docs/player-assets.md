@@ -2,7 +2,7 @@
 
 本流程用于内部试玩原型。现实球星肖像的公开发行用途须另行确认。当前 22 人目录见 `assets/resources/config/players.json`；头像放在 `assets/resources/portraits/`，文件名等于稳定球员 ID。
 
-球员数据、头像、属性、技能及必要测试在长期分支 `codex/player-warehouse` 开发，验证后合并回 `main`；两者都保留完整游戏。main 的其他更新也需定期同步回 warehouse，具体操作见 [长期分支流程](development.md#长期分支与更新流程)。2026-10-22 整理依据及结果见 [施工记录](../worklogs/2026-10-22-branch-consolidation/b1.md)。
+每次新增或调整球员时，先切换到 `codex/player-warehouse` 并同步 `main`。在本分支维护球员目录、头像、属性和技能配置，验证后合并回 `main`。两边保留完整工程供运行和预览。公共玩法规则在 `main` 集成后再同步到 warehouse。 [长期分支流程](development.md#长期分支与更新流程)
 
 ## 统一 imagegen 提示词
 

@@ -21,13 +21,13 @@ PowerShell 使用 `npm.cmd` 无需修改执行策略。若旧终端找不到 Nod
 
 ## 长期分支与更新流程
 
-- `main` 是完整可运行游戏的集成主线，包含球员、阵容、技能和比赛功能。
-- `codex/player-warehouse` 保留完整工程，主要维护球员数据、头像、属性、技能及必要测试；分支名不代表仍使用历史抽屉式仓库。
+- `main` 是完整游戏的可玩主线，当前包括 1.5.5 的同机、附近及远程入口和比赛功能。玩法、物理、联机及界面在这里集成。
+- `codex/player-warehouse` 专门新增或修改球员资料，主要入口是 `assets/resources/config/players.json`（属性与技能配置）和 `assets/resources/portraits/`（头像及 `.meta`）。分支保留从 main 同步的完整工程以预览和跑测试。新技能所需的通用规则支持随 main 集成，球员的技能数值仍在 warehouse 配置。
 - 开始球员工作前先检查工作区并保护未提交修改，执行 `git fetch --all --prune`；在 main 用 `git merge --ff-only origin/main` 更新，若发生分叉先检查双方提交再普通合并，禁止强推或丢弃工作。在 warehouse 同样先同步其 origin 分支，再 `git merge main` 同步集成进度。
 - 球员更新在 warehouse 开发，按工作日志规范提交；类型检查、测试和对应 Creator 试玩通过后，在 main 执行 `git merge codex/player-warehouse`，验证并正常推送 main。随后回 warehouse 执行 `git merge main` 并正常推送。使用前均需确认当前分支及工作区状态。
 - main 的其他更新也需定期合并到 warehouse；双方有独有提交时逐项保留有效内容并解决冲突，不能用整边覆盖。一次性功能分支仅在有效提交均已进入 main、必要检查通过且远端推送成功后删除。
 
-2026-10-22 整理过程、提交编号、冲突和验证结果见 [分支整理施工记录](../worklogs/2026-10-22-branch-consolidation/b1.md)；合并后 Creator 人工回归仍需按该记录逐项完成。
+分支整合和版本归档见 [2026-12-08 整理记录](../worklogs/2026-10-22-branch-consolidation/b3.md)。
 
 ## 代码与状态边界
 
@@ -48,6 +48,8 @@ PowerShell 使用 `npm.cmd` 无需修改执行策略。若旧终端找不到 Nod
 资源及目录的 `.meta` 由 Creator 生成，移动资源时同步移动，避免 UUID 丢失。`library/`、`temp/`、`profiles/`、依赖、日志和包产物不入库；`native/`、`build-templates/` 不整体忽略，后续定制文件按需维护。不要提交签名密钥。
 
 本机 Android 工具链在 `build/android-toolchain/`。2026-12-04 用户确认 1.4 ARM64 试玩包可在 vivo X100s（Android 14、OriginOS 4）上游玩，构建号为 5。工具版本、产物和真机反馈见 [1.4 迭代与试玩确认](../worklogs/2026-12-04-android-startup-diagnostics/b4.md)。完整本地对局和双机联机继续按 [路线图](../ROADMAP.md) 验收。
+
+本机已签名的各版本 APK 归档在 `apks/`，构建输出仍在 `build/`。归档时保留原有版本化文件名、验证签名并更新清单。 [APK 版本清单](../apks/README.md)
 
 ## 心理与半场技能试玩
 
