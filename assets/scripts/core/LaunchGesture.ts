@@ -6,6 +6,9 @@ import type { PrototypeConfig } from './PrototypeConfig';
 
 export const maxBendToLength = 0.23;
 export type AimGuide = Omit<CurveFlight, 'playerId' | 'bend'> & { readonly maxBend: number };
+// 手机试玩参数。用统一的横拉行程控制归一化弯度，实际偏移仍由球员属性决定。
+const curveHitSlop = 0.14;
+const fullCurveDrag = 0.85;
 
 export function aimGuide(player: PlayerState, state: GameState, rawDirection: Vector2Data, config: PrototypeConfig): AimGuide {
     const attributes = matchPlayerAttributes(player, state);
@@ -45,10 +48,9 @@ export function mapDrag(start: Vector2Data, current: Vector2Data, config: Protot
 
 interface CurveTouch {
     readonly id: number;
-    readonly start: Vector2Data;
-    readonly direction: Vector2Data;
+    readonly guide: AimGuide;
     readonly initial: number;
-    readonly maxBend: number;
+    start?: Vector2Data;
 }
 
 /** 第一指控制发射；只有命中当前瞄准线的第二指才可调整中点。 */
@@ -63,13 +65,19 @@ export class LaunchGesture {
     beginCurve(id: number, point: Vector2Data, guide: AimGuide): boolean {
         const active = this.active;
         if (!active || active.id === id || active.curveTouch || guide.maxBend <= 0) return false;
+        const touch: CurveTouch = { id, guide, initial: active.curve };
+        if (this.hitsGuide(point, touch)) touch.start = { ...point };
+        active.curveTouch = touch;
+        return true;
+    }
+    private hitsGuide(point: Vector2Data, { guide, initial }: CurveTouch): boolean {
         const x = point.x - guide.origin.x; const y = point.y - guide.origin.y;
         const along = Math.max(0, Math.min(guide.length, x * guide.direction.x + y * guide.direction.y));
-        const target = aimOffset(guide.direction, guide.length, active.curve * guide.maxBend, along);
-        if (!(Math.hypot(x - target.x, y - target.y) <= this.config.aimCurveTouchRadius)) return false;
-        active.curveTouch = { id, start: { ...point }, direction: guide.direction,
-            initial: active.curve, maxBend: guide.maxBend };
-        return true;
+        const target = aimOffset(guide.direction, guide.length, initial * guide.maxBend, along);
+        return Math.hypot(x - target.x, y - target.y) <= this.config.aimCurveTouchRadius + curveHitSlop;
+    }
+    tracks(id: number): boolean {
+        return this.active?.id === id || this.active?.curveTouch?.id === id;
     }
     move(id: number, point: Vector2Data): void {
         const active = this.active;
@@ -77,8 +85,14 @@ export class LaunchGesture {
         if (active.id === id) active.current = { ...point };
         const touch = active.curveTouch;
         if (touch?.id === id && Number.isFinite(point.x) && Number.isFinite(point.y)) {
-            const lateral = (point.y - touch.start.y) * touch.direction.x - (point.x - touch.start.x) * touch.direction.y;
-            active.curve = Math.max(-1, Math.min(1, touch.initial + lateral / touch.maxBend));
+            if (!touch.start) {
+                // 挪到瞄准线附近才接手。从接手的位置起算，避免接手时跳弯。
+                if (this.hitsGuide(point, touch)) touch.start = { ...point };
+                return;
+            }
+            const { direction } = touch.guide;
+            const lateral = (point.y - touch.start.y) * direction.x - (point.x - touch.start.x) * direction.y;
+            active.curve = Math.max(-1, Math.min(1, touch.initial + lateral / fullCurveDrag));
         }
     }
     preview() {

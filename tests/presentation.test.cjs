@@ -11,7 +11,7 @@ class MenuSocket {
   static latest;
   readyState = 0;
   bufferedAmount = 0;
-  constructor() { MenuSocket.latest = this; }
+  constructor(address) { this.address = address; MenuSocket.latest = this; }
   close() { this.readyState = 3; }
   send(data) { this.sent = JSON.parse(data); }
   open() { this.readyState = 1; this.onopen(); }
@@ -48,6 +48,7 @@ const { Boot } = load('assets/scripts/presentation/Boot.ts');
 const { LanController } = load('assets/scripts/presentation/LanController.ts');
 const { LanMenuView } = load('assets/scripts/presentation/LanMenuView.ts');
 const { PrototypeView } = load('assets/scripts/presentation/PrototypeView.ts');
+const { BallSurface } = load('assets/scripts/presentation/BallSurface.ts');
 const { LineupView } = load('assets/scripts/presentation/LineupView.ts');
 const { PlayerInfoView } = load('assets/scripts/presentation/PlayerInfoView.ts');
 const { LineupEditor } = load('assets/scripts/application/LineupEditor.ts');
@@ -114,7 +115,7 @@ test('联机输入文字单行居中且两侧留白，底色与 EditBox 的 Spri
   view.root = view.node(parent, 'ModeMenu', 720, 1280, 0);
 
   for (const [name, length, flag] of [
-    ['HostAddress', 22, EditBox.InputFlag.DEFAULT],
+    ['ServerAddress', 300, EditBox.InputFlag.DEFAULT],
     ['AccessKey', 128, EditBox.InputFlag.PASSWORD],
   ]) {
     const edit = view.edit(name, 0, '请输入', length, flag);
@@ -152,6 +153,39 @@ test('联机输入文字单行居中且两侧留白，底色与 EditBox 的 Spri
   for (const row of view.rows) {
     assert.ok(Math.abs(row.rect.node.position.y) + row.rect.height / 2 < 560);
   }
+});
+
+test('附近房间使用手机发现结果，点房间沿 Wi-Fi 建立连接，取消会释放选网', async t => {
+  const calls = [], pages = [];
+  cc.sys = { isNative: true, os: 'Android', OS: { ANDROID: 'Android' } };
+  cc.native = { reflection: { callStaticMethod(_className, method, _signature, ...args) {
+    calls.push([method, ...args]);
+    if (method === 'searchResult') return JSON.stringify([{ address: '192.168.86.1', code: '0317' }]);
+    return true;
+  } } };
+  const node = LanMenuView.prototype.node, showNearby = LanMenuView.prototype.showNearby;
+  LanMenuView.prototype.node = () => ({ valid: true, destroy() { this.valid = false; } });
+  LanMenuView.prototype.showNearby = function (rooms, message, actions) {
+    pages.push({ rooms, message, actions });
+    this.setBusy = (_message, cancel) => { this.cancel = cancel; };
+  };
+  const controller = new LanController(undefined, config, catalog, { seed: 1, randomState: 1, values: {} }, {});
+  t.after(() => {
+    controller.dispose(); delete cc.sys; delete cc.native;
+    LanMenuView.prototype.node = node; LanMenuView.prototype.showNearby = showNearby;
+  });
+  controller.searchNearby();
+  assert.match(pages[0].message, /正在查找/);
+  await new Promise(resolve => setTimeout(resolve, 175));
+  const { rooms, actions } = pages.at(-1);
+  assert.equal(rooms[0].code, '0317');
+  actions.join(rooms[0].address);
+  assert.ok(calls.some(([method]) => method === 'useRoomNetwork'));
+  assert.equal(MenuSocket.latest.address, 'ws://192.168.86.1:8765');
+  controller.menu.cancel();
+  assert.equal(MenuSocket.latest.readyState, 3);
+  assert.ok(calls.some(([method]) => method === 'stop'));
+  assert.match(pages.at(-1).message, /重新查找/);
 });
 
 test('切换屏幕比例时窗口保持整幅渲染，交互内容等比适配挖孔后的安全区', t => {
@@ -450,6 +484,31 @@ test('Boot 将第二指从瞄准线近末端的横拖交给弧线，只有第一
   assert.equal(boot.match.getAcceptedCommands().length, 1);
   assert.ok(boot.match.getSnapshot().curveFlight.bend < 0);
 });
+test('弧线逐帧跟随第二指，静止球员、球和力度盘不随着弯度重新生成网格', () => {
+  const { screen, state, aimStrokes } = viewFixture();
+  const countClears = graphics => {
+    const clear = graphics.clear;
+    let count = 0;
+    graphics.clear = () => { count++; clear(); };
+    return () => count;
+  };
+  const bodies = countClears(screen.bodies), power = countClears(screen.powerCircle), aim = countClears(screen.aim);
+  const playerId = state.players[0].instanceId;
+  const draw = curve => screen.render(structuredClone(state), {
+    playerId, aim: { direction: { x: 1, y: 0 }, power: 0.5, curve },
+  }, '', '');
+  const heights = [0, 0.2, 0.4, 0.6].map(curve => {
+    draw(curve);
+    return Math.max(...aimStrokes[1].points.map(([, y]) => y));
+  });
+  assert.ok(heights.every((height, index) => index === 0 || height > heights[index - 1]));
+  draw(0.6);
+  assert.equal(bodies(), 1);
+  assert.equal(power(), 1);
+  assert.equal(aim(), 4);
+  screen.render(state, null, '', '');
+  assert.equal(aimStrokes.length, 0);
+});
 test('blur 后缺少 focus 事件：首个真实按下同时恢复并选人，不吞掉第一次拖动', () => {
   const { boot, event, rendered } = setup();
   boot.pause(); assert.equal(boot.paused, true);
@@ -553,9 +612,11 @@ test('触点转换使用渲染相机，适应视口偏移和不同缩放', () =>
 });
 function viewFixture() {
   const screen = Object.create(PrototypeView.prototype); screen.config = config;
-  const ballPaths = []; const ballFills = []; const bodyCircles = [];
-  screen.bodies = { clear() { ballPaths.length = 0; ballFills.length = 0; bodyCircles.length = 0; },
-    circle(x, y, radius) { bodyCircles.push({ x, y, radius }); },
+  const ballPaths = []; const ballFills = []; const shadows = [];
+  screen.bodies = { clear() {}, circle() {}, fill() {}, stroke() {} };
+  screen.ballSurface = new BallSurface();
+  screen.ball = { clear() { ballPaths.length = 0; ballFills.length = 0; shadows.length = 0; }, circle() {},
+    ellipse(x, y, rx, ry) { shadows.push({ x, y, rx, ry }); },
     moveTo(x, y) { ballPaths.push([x, y]); }, lineTo(x, y) { ballPaths.push([x, y]); },
     fill() { ballFills.push(this.fillColor); }, stroke() {} };
   screen.status = {}; screen.info = {};
@@ -571,44 +632,51 @@ function viewFixture() {
     lineTo(x, y) { lines.push([x, y]); currentPath.push([x, y]); },
     stroke() { aimStrokes.push({ points: currentPath, color: this.strokeColor, lineWidth: this.lineWidth }); currentPath = []; } };
   const state = createPrototypeState('view', config, 'normal');
-  return { screen, state, lines, aimStrokes, circles, ballPaths, ballFills, bodyCircles };
+  return { screen, state, lines, aimStrokes, circles, ballPaths, ballFills, shadows };
 }
-test('立体足球图案随物理角度旋转，中心黑块、外围黑块与非对称标记保留', () => {
+test('球面在原地随碰撞自旋，黑色五边形与固定光照都保留', () => {
   const { screen, state, ballPaths, ballFills } = viewFixture();
   screen.render(state, null, '', '', 0);
   const first = ballPaths[0];
-  assert.equal(ballFills.filter(color => color.r === 25).length, 6);
-  assert.ok(ballFills.some(color => color.r === 203));
-  assert.ok(ballFills.some(color => color.r === 248));
-  assert.ok(ballFills.some(color => color.r === 255 && color.g === 183));
+  assert.ok(ballFills.filter(color => color.r >= 24 && color.r < 65).length >= 4);
+  assert.ok(ballFills.some(color => color.r === 245));
   screen.render(state, null, '', '', 90);
   const rotated = ballPaths[0];
   assert.ok(Math.hypot(first[0] - rotated[0], first[1] - rotated[1]) > 3);
-  assert.equal(ballFills.filter(color => color.r === 25).length, 6);
+  assert.ok(ballFills.some(color => color.r === 245));
 });
-test('皮球落地阴影拖在平动方向后方，平动与自转视觉来源独立', () => {
-  const { screen, state, bodyCircles } = viewFixture();
-  const ballCircleIndex = state.players.length;
+test('直线位移滚动拼片并保持接地阴影偏移，停住不重画，复位恢复初始球面', () => {
+  const { screen, state, ballPaths, shadows } = viewFixture();
   screen.render(state, null, '', '', 0);
-  const restShadow = { ...bodyCircles[ballCircleIndex] };
-  const moving = { ...state, ball: { ...state.ball, velocity: { x: 6, y: 0 } } };
+  const initial = ballPaths.slice();
+  const restShadow = shadows[0];
+  const x = config.ballRadius * Math.PI / 2;
+  const moving = { ...state, ball: { position: { x, y: state.ball.position.y }, velocity: { x: 1, y: 0 } } };
   screen.render(moving, null, '', '', 0);
-  const movingShadow = bodyCircles[ballCircleIndex];
-  assert.ok(movingShadow.x < restShadow.x);
-  assert.equal(movingShadow.y, restShadow.y);
+  assert.ok(Math.abs(shadows[0].x - restShadow.x - x * 80) < 1e-8);
+  assert.equal(shadows[0].y, restShadow.y);
+  assert.notDeepEqual(ballPaths.map(([px, py]) => [px - x * 80, py]), initial);
+  const lastPatch = ballPaths[0];
+  screen.render({ ...moving, ball: { ...moving.ball, velocity: { x: 0, y: 0 } } }, null, '', '', 0);
+  assert.equal(ballPaths[0], lastPatch);
+  screen.render(state, null, '', '', 0, null, true);
+  assert.deepEqual(ballPaths, initial);
 });
-test('球面黑块打破 72 度重复，高速旋转不会把正转 60 度误认成反转 12 度', () => {
-  const { screen, state, ballPaths } = viewFixture();
-  const signature = () => Array.from({ length: 5 }, (_, panel) => {
-    const vertices = ballPaths.slice(6 + panel * 8, 11 + panel * 8);
-    const cx = vertices.reduce((sum, point) => sum + point[0], 0) / 5;
-    const cy = vertices.reduce((sum, point) => sum + point[1], 0) / 5;
-    return [cx, cy, Math.hypot(vertices[0][0] - cx, vertices[0][1] - cy)]
-      .map(value => Math.round(value * 100) / 100).join(',');
-  }).sort();
-  screen.render(state, null, '', '', 0); const initial = signature();
-  screen.render(state, null, '', '', 72); assert.notDeepEqual(signature(), initial);
-  screen.render(state, null, '', '', 360); assert.deepEqual(signature(), initial);
+test('沿两个方向滚动得到不同的球面朝向，完整一圈复原且拼片不越出球体', () => {
+  const ball = new BallSurface(), r = config.ballRadius;
+  const signature = () => JSON.stringify(ball.visiblePatches().map(patch => patch.vertices.map(point =>
+    [Math.round(point.x * 1e6), Math.round(point.y * 1e6), Math.round(point.z * 1e6)])));
+  const initial = signature();
+  ball.move(r * Math.PI / 2, 0, r, 0);
+  const right = signature();
+  assert.notEqual(right, initial);
+  ball.move(r * Math.PI * 1.5, 0, r, 0);
+  assert.equal(signature(), initial);
+  ball.move(0, r * Math.PI / 2, r, 0);
+  assert.notEqual(signature(), right);
+  for (const patch of ball.visiblePatches()) {
+    assert.ok(patch.vertices.every(p => p.z >= 0 && Math.hypot(p.x, p.y) <= 1 + 1e-8));
+  }
 });
 test('物理适配层限制线速度时不改写皮球自旋', () => {
   const physics = Object.create(CocosPhysics.prototype); physics.config = config;

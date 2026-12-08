@@ -5,14 +5,14 @@ import { defaultLineups, validateLineups } from './Lineup';
 
 /** 阶段 1 物理基线与阶段 2 标准模式参数。修改后停止并重新运行预览，同时更新 version。 */
 export const prototypeConfig = {
-    version: 'stage3-006',
+    version: 'stage3-007',
     fieldWidth: 6.8, fieldHeight: 10.5, wallThickness: 0.25,
     goalWidth: 2.4, goalDepth: 0.6,
     playerRadius: 0.30, ballRadius: 0.15,
     playerMass: 2, ballMass: 0.45,
     playerDamping: 2, ballDamping: 0.6,
     ballAngularDamping: 0.9,
-    ballLowSpeedDamping: 2, ballLowSpeedMultiplier: 2.5,
+    ballRollingResistance: 0.70, ballRollingTransitionSpeed: 0.75,
     friction: 0.15, playerRestitution: 0.88, ballRestitution: 0.85, wallRestitution: 0.85,
     cornerBumperRadius: 0.52, cornerBumperRestitution: 1, cornerBumperFriction: 0,
     maxImpulse: 25, maxSpeed: 16.5,
@@ -42,7 +42,7 @@ export function freezeConfig(input: unknown): PrototypeConfig {
         playerRadius: [0.1, 0.4], ballRadius: [0.08, 0.2], playerMass: [0.1, 10], ballMass: [0.1, 10],
         playerDamping: [0, 10], ballDamping: [0, 10],
         ballAngularDamping: [0, 10],
-        ballLowSpeedDamping: [0, 10], ballLowSpeedMultiplier: [1, 10],
+        ballRollingResistance: [0, 3], ballRollingTransitionSpeed: [0.05, 2],
         friction: [0, 1],
         playerRestitution: [0, 1], ballRestitution: [0, 1], wallRestitution: [0, 1],
         cornerBumperRadius: [0.15, 1.1], cornerBumperRestitution: [0, 1], cornerBumperFriction: [0, 1],

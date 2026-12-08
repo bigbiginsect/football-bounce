@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { LocalMatch } = require('../.test-output/application/LocalMatch.js');
 const { prototypeConfig, freezeConfig, createPrototypeState } = require('../.test-output/core/PrototypeConfig.js');
 const { aimOffset, mapDrag, LaunchGesture } = require('../.test-output/core/LaunchGesture.js');
+const { ballRollingVelocity } = require('../.test-output/core/BallRolling.js');
 const { releaseWallContact } = require('../.test-output/core/WallContact.js');
 const clone = value => structuredClone(value);
 const config = freezeConfig(prototypeConfig);
@@ -41,6 +42,16 @@ test('反向拖动：四方向、斜向、死区、满力度与超长拖动', ()
   for (const x of [config.fullPowerDrag, 100]) assert.equal(mapDrag({ x: 0, y: 0 }, { x, y: 0 }, config).power, 1);
   assert.ok(Math.abs(mapDrag({ x: 0, y: 0 }, { x: (config.fullPowerDrag + config.dragDeadZone) / 2, y: 0 }, config).power - 0.5) < 1e-9);
 });
+test('低速草地滚阻沿原方向减速，过渡点与高速沿用常规阻尼，末段准确停零', () => {
+  const rotate = { x: 0.15, y: -0.2 };
+  const slowed = ballRollingVelocity(rotate, config.fixedStep, config);
+  assert.ok(Math.abs(slowed.x / slowed.y + 0.75) < 1e-12);
+  assert.ok(Math.hypot(slowed.x, slowed.y) < 0.25);
+  assert.deepEqual(ballRollingVelocity({ x: -0.005, y: 0 }, config.fixedStep, config), { x: 0, y: 0 });
+  for (const speed of [0, config.ballRollingTransitionSpeed, 5]) {
+    assert.equal(ballRollingVelocity({ x: speed, y: 0 }, config.fixedStep, config), undefined);
+  }
+});
 test('第二触点不能接管、移动、取消或结束首个触点，重复松手只产生一次意图', () => {
   const g = new LaunchGesture(config); const origin = { x: 0, y: 0 }; const end = { x: 1, y: 0 };
   assert.equal(g.begin(1, 'a1', origin), true); assert.equal(g.begin(2, 'a2', end), false);
@@ -55,19 +66,23 @@ test('第二指从瞄准线首中尾横拖都产生相同的中点弯度，首�
   for (const x of [0.1, 1, 1.9]) {
     const g = new LaunchGesture(config);
     g.begin(1, 'a1', origin); g.move(1, drag);
-    assert.equal(g.beginCurve(2, { x, y: 0.8 }, guide), false);
-    assert.equal(g.beginCurve(2, { x, y: 0 }, guide), true);
-    const moved = { x: x + 0.25, y: 0.2 };
+    assert.ok(g.beginCurve(2, { x, y: 0.8 }, guide));
+    g.move(2, { x, y: 0.6 }); assert.equal(g.preview().aim.curve, undefined);
+    g.move(2, { x, y: 0.3 }); assert.equal(g.preview().aim.curve, undefined);
+    g.move(2, { x, y: 0.45 });
+    const first = g.preview().aim.curve;
+    const moved = { x: x + 0.25, y: 0.6 };
     g.move(2, moved); g.move(3, { x, y: -1 });
-    assert.equal(g.preview().aim.curve, 0.5);
+    const second = g.preview().aim.curve;
+    assert.ok(first > 0 && first < second && second < 0.5);
     assert.equal(g.end(2, moved), null);
     const bend = g.preview().aim.curve * guide.maxBend;
     assert.deepEqual(aimOffset(guide.direction, 2, bend, 0), origin);
-    assert.deepEqual(aimOffset(guide.direction, 2, bend, 1), { x: 1, y: 0.2 });
+    assert.deepEqual(aimOffset(guide.direction, 2, bend, 1), { x: 1, y: bend });
     assert.deepEqual(aimOffset(guide.direction, 2, bend, 2), { x: 2, y: 0 });
     assert.ok(g.beginCurve(4, { x: 1, y: 0.2 }, guide));
-    g.move(4, { x: 1, y: -0.8 }); assert.equal(g.preview().aim.curve, -1);
-    g.cancel(4); assert.equal(g.end(1, drag).aim.curve, 0.5);
+    g.move(4, { x: 1, y: -1.3 }); assert.equal(g.preview().aim.curve, -1);
+    g.cancel(4); assert.equal(g.end(1, drag).aim.curve, second);
     assert.equal(g.end(1, drag), null);
   }
 });
@@ -88,7 +103,7 @@ test('配置冻结副本，非法参数阻止启动', () => {
     { wallReleaseGap: 0.02, wallContactTolerance: 0.03 }, { aimDashGap: 0 },
     { powerCircleOpacity: 1 }, { playerRadius: 0.4, powerCircleMaxRadius: 0.4 },
     { ballAngularDamping: -1 },
-    { ballLowSpeedDamping: NaN }, { ballLowSpeedMultiplier: 0.5 },
+    { ballRollingResistance: NaN }, { ballRollingTransitionSpeed: 0 },
     { weightMassFactorPer50: 0.9 }, { powerSpeedScalePerPoint: 0.02 },
     { precisionAimScalePerPoint: -0.1 }, { powerCircleScalePerPoint: Infinity },
     { cornerBumperRestitution: 1.1 }, { cornerBumperFriction: -0.1 },

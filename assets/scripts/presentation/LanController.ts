@@ -9,6 +9,7 @@ import { LanHost } from '../application/LanHost';
 import { LanClient } from '../application/LanClient';
 import type { LocalMatch, CommandResult } from '../application/LocalMatch';
 import { connectLan, connectRemote, LanConnectAttempt, LanSocketServer } from '../adapters/network/LanSocket';
+import { lanDiscovery, type NearbyRoom } from '../adapters/network/LanDiscovery';
 import { isRoomCode, RemoteRequest } from '../core/RemoteProtocol';
 import { LanMenuView } from './LanMenuView';
 
@@ -29,6 +30,9 @@ export class LanController {
     private client?: LanClient;
     private server?: LanSocketServer;
     private attempt?: LanConnectAttempt;
+    private searchTimer?: ReturnType<typeof setTimeout>;
+    private nearbyOpen = false;
+    private nearbyCode?: string;
     private room?: RoomStatus;
     private roomConditions: ConditionSession;
     private choosing = false;
@@ -47,9 +51,43 @@ export class LanController {
         this.cleanup(); this.hooks.clear(); this.menu?.dispose();
         this.menu = new LanMenuView(this.parent, {
             local: () => { this.menu?.dispose(); this.menu = undefined; this.hooks.local(); },
-            host: () => { void this.createRoom(); }, join: address => { void this.joinRoom(address); },
+            host: () => { void this.createRoom(); }, nearby: () => this.searchNearby(),
             remote: () => this.openRemote(),
         }, message);
+    }
+    private showNearby(rooms: readonly NearbyRoom[], message: string): void {
+        this.nearbyOpen = true;
+        this.menu?.dispose(); this.menu = new LanMenuView(this.parent);
+        this.menu.showNearby(rooms, message, {
+            refresh: () => this.searchNearby(),
+            back: () => this.openMenu(),
+            join: address => {
+                if (this.isNetwork) return;
+                if (!lanDiscovery.useRoomNetwork()) {
+                    this.menu?.setMessage('热点或 Wi-Fi 已变化，请重新查找房间'); return;
+                }
+                void this.joinRoom(address);
+            },
+        });
+    }
+    private searchNearby(): void {
+        if (this.isNetwork || this.disposed) return;
+        clearTimeout(this.searchTimer);
+        if (!lanDiscovery.startSearch()) {
+            this.showNearby([], '请在 Android 游戏中查找附近房间'); return;
+        }
+        this.showNearby([], '正在查找附近房间…');
+        const deadline = Date.now() + 3000;
+        const poll = () => {
+            this.searchTimer = undefined;
+            try {
+                const rooms = lanDiscovery.readSearch();
+                if (rooms) { this.showNearby(rooms, rooms.length ? '' : '没找到房间，请确认对方已建房，再重新查找'); return; }
+                if (Date.now() < deadline) this.searchTimer = setTimeout(poll, 150);
+                else this.showNearby([], '查找超时，请重新查找');
+            } catch (error) { this.showNearby([], error instanceof Error ? error.message : '暂时无法查找房间'); }
+        };
+        this.searchTimer = setTimeout(poll, 150);
     }
     private openRemote(): void {
         if (this.isNetwork) return;
@@ -73,14 +111,19 @@ export class LanController {
         return token;
     }
     private connectionFailed(reason: string): void {
+        const nearby = this.nearbyOpen;
         this.cleanup();
-        this.menu?.restore(reason);
+        if (nearby) this.showNearby([], `${reason}，请重新查找`);
+        else this.menu?.restore(reason);
     }
     private async createRoom(): Promise<void> {
         if (this.isNetwork) return;
         const token = this.beginConnection('正在创建附近房间…');
+        const now = Date.now();
+        const code = `000${now % 10000}`.slice(-4);
+        this.nearbyCode = code;
         this.roomConditions = this.localConditions;
-        const host = new LanHost(`lan-${Date.now()}-${token}`, this.config, this.catalog, this.roomConditions, {
+        const host = new LanHost(`lan-${now}-${token}`, this.config, this.catalog, this.roomConditions, {
             createMatch: (lineups, id, conditions) => this.hooks.createMatch(lineups, id, conditions),
             roomChanged: room => this.roomChanged(room), ended: reason => this.end(reason),
             ballAngle: () => this.hooks.ballAngle(),
@@ -90,7 +133,9 @@ export class LanController {
         try {
             await server.listen(peer => host.attach(peer), reason => this.end(reason));
             if (this.disposed || token !== this.generation) { server.close(); return; }
-            this.roomChanged(host.getRoom());
+            const room = host.getRoom();
+            if (!room.connected && !lanDiscovery.advertise(code)) throw new Error('启动附近房间查找失败，请重试');
+            this.roomChanged(room);
         } catch (error) {
             if (!this.disposed && token === this.generation) this.connectionFailed(error instanceof Error ? error.message : String(error));
         }
@@ -115,6 +160,7 @@ export class LanController {
     }
     private roomChanged(room: RoomStatus): void {
         if (this.closing || this.disposed) return;
+        if (this.host && room.connected) lanDiscovery.stopAdvertising();
         const newRound = this.room?.round !== room.round;
         this.room = room;
         if (room.stage === 'Selecting') {
@@ -129,7 +175,7 @@ export class LanController {
         this.menu.showRoom(this.room, this.side, () => {
             this.choosing = true; this.menu?.dispose(); this.menu = undefined;
             this.hooks.choose(this.side!, this.roomConditions);
-        }, () => this.end('已退出房间'));
+        }, () => this.end('已退出房间'), this.nearbyCode);
     }
     ready(selection: TeamSelection): void {
         this.choosing = false;
@@ -145,6 +191,7 @@ export class LanController {
     interrupt(): void {
         this.menu?.clearAccessKey();
         if (this.isNetwork) this.end('游戏切到后台，房间已关闭，请重新连接');
+        else if (this.nearbyOpen) this.openMenu('返回后可重新查找附近房间');
     }
     private end(reason: string): void {
         if (this.closing || this.disposed) return;
@@ -157,6 +204,8 @@ export class LanController {
         this.client?.close(); this.client = undefined;
         this.attempt?.cancel(); this.attempt = undefined;
         this.server?.close(); this.server = undefined;
+        clearTimeout(this.searchTimer); this.searchTimer = undefined;
+        lanDiscovery.stop(); this.nearbyOpen = false; this.nearbyCode = undefined;
         this.room = undefined; this.choosing = false; this.closing = false;
     }
     dispose(): void { this.disposed = true; this.cleanup(); this.menu?.dispose(); this.menu = undefined; }

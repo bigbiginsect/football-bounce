@@ -26,6 +26,26 @@ test('电脑真实Box2D按球员质量/力量发射，快照仅含JSON且速度�
     frame = physics.sample(); assert.ok(Math.hypot(frame.players[0].velocity.x, frame.players[0].velocity.y) <= config.maxSpeed + 1e-8);
     assert.deepEqual(JSON.parse(JSON.stringify(frame)), frame);
 });
+test('真实 Box2D 皮球低速短距离停稳并换手，高速第一步保持原减速', t => {
+    const f = setup(t); if (!f) return;
+    const { s, physics } = f;
+    const initial = { ...s, phase: 'Simulating', ball: { ...s.ball, velocity: { x: 0.25, y: 0 } } };
+    const match = new LocalMatch(initial, physics, config);
+    let stoppedStep = 0;
+    for (let step = 1; step <= 48 && match.getSnapshot().phase === 'Simulating'; step++) {
+        match.advance(config.fixedStep);
+        if (!stoppedStep && match.getSnapshot().ball.velocity.x === 0) stoppedStep = step;
+    }
+    const settled = match.getSnapshot();
+    assert.ok(stoppedStep > 0 && stoppedStep * config.fixedStep < 0.5);
+    assert.ok(settled.ball.position.x > 0 && settled.ball.position.x < 0.07);
+    assert.equal(settled.phase, 'Aiming'); assert.equal(settled.turnNumber, initial.turnNumber + 1);
+    const fast = { ...s, ball: { ...s.ball, velocity: { x: 5, y: 0 } } };
+    const control = new Box2DPhysics(b2, freezeConfig({ ...config, ballRollingResistance: 0 }), fast, catalog);
+    t.after(() => control.dispose());
+    physics.restore(fast); physics.step(config.fixedStep); control.step(config.fixedStep);
+    assert.deepEqual(physics.sample().ball, control.sample().ball);
+});
 test('电脑真实Box2D球员撞球、报告接触，门线通道与进球复位经LocalMatch结算', t => {
     const f = setup(t); if (!f) return;
     const s = f.s, player = s.players.find(p => p.ownerId === s.activeOperatorId);

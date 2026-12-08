@@ -37,6 +37,7 @@ PowerShell 使用 `npm.cmd` 无需修改执行策略。若旧终端找不到 Nod
 - 最近 100 条命令的 ID 保持去重；超过上限后与命令历史同步淘汰。回合号必须完全相等，过期与未来命令均拒绝，不排队。正式流程为 `Aiming → Simulating → Resolving → Aiming / Finished`；普通停止后换手，开放比赛进球后由失球方行动。比赛开始及每次复位后的第一次有效发射属于开球回合，直接入门判违例、不计分、复位并换边开球；未发射的瞄准超时换边后仍保持开球限制。
 - 最近100条命令及100个关键快照返回深拷贝；物理异常恢复发射前身体状态且比赛时间不倒退。GameState v6保存模式、随机状态、双层时钟、比分、开局位置、开球限制和终局，可用可信快照重新构造LocalMatch。附近/远程均以完整快照同步显示；尚无持久化或断线续局，不承诺跨设备物理确定性。
 - `adapters/physics/CocosPhysics.ts` 实现固定步 Box2D、上下球门通道及球门边界；`Boot.ts` 组合会话、当前行动方触摸和视图。`PrototypeView.ts` 只绘制状态，`PrototypeConfig.ts` 集中定义并校验物理与标准模式参数。规则核心没有 `cc` 依赖。
+- 手机和电脑权威适配器在固定步内共用 `core/BallRolling.ts` 的低速滚阻。`BallSurface.ts` 用权威位移和物理自旋绘制球面，版本和参数随物理配置指纹校验。 [1.5.5 施工记录](../worklogs/2026-12-08-football-rolling/b1.md)
 - 附近模式由 `application/LanHost.ts` 为每条连接分配红方身份，经LocalMatch校验操作并发布完整权威快照；`LanClient.ts`只校验/展示快照，不运行LocalMatch或物理。`core/LanProtocol.ts`包含有界消息解析、配置内容指纹及快照校验，`adapters/network/LanSocket.ts`隔离原生服务端和标准客户端。`LanController.ts`组合模式菜单、双方独立选人和生命周期；首版20Hz快照及阶段转换即时发布，1秒心跳、8秒超时。赛后新轮次要求双方重新准备，旧命令/快照不跨局复用；退出/切后台中止本场，不能恢复或自行判胜。
 - 远程由 `RemoteGateway.ts` 校验首包、口令和版本，分配房间及双连接席位。`RemoteRoom.ts` 复用 LanHost 的权威流程，将快照发送给两台手机。`Box2DPhysics.ts` 接收电脑入口注入的 Box2D 模块，复用球场、属性与技能映射、接触、弧线和贴墙规则。1.5 的联机协议为 v3，手机和电脑服务须使用同版本源码。客户端发送归一化弯度，权威端根据球员属性与瞄准方向派生弧线并模拟碰撞。见 [1.5 的试玩与接手记录](../worklogs/2026-12-04-power-disc-curved-aim/b1.md)。
 

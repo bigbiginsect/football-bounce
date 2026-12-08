@@ -1,6 +1,6 @@
 import { Color, EditBox, Graphics, Label, Node, UITransform, isValid } from 'cc';
 import type { LanSide, RoomStatus } from '../core/LanProtocol';
-import { lanSettings } from '../core/LanProtocol';
+import type { NearbyRoom } from '../adapters/network/LanDiscovery';
 
 interface MenuRow {
     readonly rect: UITransform;
@@ -9,28 +9,38 @@ interface MenuRow {
     readonly resizeWidth?: (width: number) => void;
 }
 
-/** 菜单只发出意图，不直接写比赛状态；地址由系统热点/Wi-Fi详情提供。 */
+/** 菜单只发出意图，不直接写比赛状态。 */
 export class LanMenuView {
     readonly root: Node;
     private status?: Label;
-    private address?: EditBox;
     private accessKey?: EditBox;
     private readonly rows: MenuRow[] = [];
     private readonly buttons: MenuRow[] = [];
     private cancelButton?: MenuRow;
-    constructor(parent: Node, actions?: { local(): void; host(): void; join(address: string): void; remote?(): void }, message = '') {
+    constructor(parent: Node, actions?: { local(): void; host(): void; nearby(): void; remote?(): void }, message = '') {
         this.root = this.node(parent, 'ModeMenu', 720, 1280, 0);
         if (!actions) return;
         this.label(this.root, '足球弹弹乐', 460, 48);
         this.label(this.root, '和朋友，来一场比赛', 395, 23);
         this.button('同机双人', 235, actions.local);
-        this.button('附近联机 · 创建房间', 115, actions.host);
-        this.address = this.edit('HostAddress', -40, '输入房主 IP，如 192.168.43.1', 22);
-        this.button('附近联机 · 加入房间', -155, () => actions.join(this.address?.string ?? ''));
-        this.label(this.root, '先连接房主热点，或连接同一个 Wi-Fi', -270, 22);
-        if (actions.remote) this.button('远程联机 · 连接电脑服务', -350, actions.remote);
-        this.status = this.label(this.root, message, -515, 22, 610, 150, true);
+        this.button('附近联机 · 创建房间', 100, actions.host);
+        this.button('附近联机 · 查找房间', -30, actions.nearby);
+        this.label(this.root, '先连接房主热点，或连接同一个 Wi-Fi', -110, 22);
+        if (actions.remote) this.button('远程联机 · 连接电脑服务', -245, actions.remote);
+        this.status = this.label(this.root, message, -430, 22, 610, 150, true);
         this.status.color = new Color(255, 211, 135);
+        this.resize();
+    }
+    showNearby(rooms: readonly NearbyRoom[], message: string,
+        actions: { join(address: string): void; refresh(): void; back(): void }): void {
+        this.label(this.root, '附近房间', 495, 42);
+        this.label(this.root, '连接同一个热点或 Wi-Fi 后，点房间加入', 415, 23);
+        rooms.forEach((room, index) => this.button(`加入房间 ${room.code}`, 305 - index * 102,
+            () => actions.join(room.address)));
+        this.status = this.label(this.root, message, -130, 22, 610, 110, true);
+        this.status.color = new Color(255, 211, 135);
+        this.button('重新查找', -275, actions.refresh);
+        this.button('返回', -385, actions.back);
         this.resize();
     }
     showRemote(actions: { create(address: string, key: string): void; join(address: string, key: string, code: string): void; back(): void }): void {
@@ -114,17 +124,17 @@ export class LanMenuView {
         } });
         return edit;
     }
-    showRoom(room: RoomStatus, side: LanSide, choose: () => void, leave: () => void): void {
+    showRoom(room: RoomStatus, side: LanSide, choose: () => void, leave: () => void, nearbyCode?: string): void {
         for (const child of [...this.root.children]) child.destroy();
         this.rows.length = 0; this.buttons.length = 0; this.cancelButton = undefined;
-        this.address = undefined; this.status = undefined;
+        this.status = undefined;
         const remote = room.kind === 'Remote';
         this.label(this.root, remote ? `远程房间 · 你是${side === 'blue' ? '蓝' : '红'}队`
             : side === 'blue' ? '附近房间 · 你是蓝队房主' : '附近房间 · 你是红队客人', 455, 32);
         this.label(this.root, remote ? `房间码：${room.code}`
-            : side === 'blue' ? '请和朋友连接同一个 Wi-Fi 或热点' : '已连接房主', 365, 27);
+            : side === 'blue' ? `房间 ${nearbyCode ?? ''} · 请和朋友连接同一个 Wi-Fi 或热点` : '已连接房主', 365, 27);
         this.label(this.root, remote ? '同学连接同一服务器，输入此房间码加入\n双方准备完成后开始比赛' : side === 'blue'
-            ? `同一 Wi-Fi 用房主手机的 IP\n连接房主热点时用网关 IP · 端口 ${lanSettings.port}`
+            ? '让朋友打开「附近联机 · 查找房间」\n找到这个房间后点一下即可加入'
             : '各自选择首发和阵型\n双方准备完成后开始比赛', 270, 22, 620, 100, true);
         const ready = side === 'blue' ? room.blueReady : room.redReady;
         this.button(ready ? '已准备 · 等待对方' : '选择我的阵容', 60, () => { if (!ready) choose(); });

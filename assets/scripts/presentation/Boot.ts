@@ -244,10 +244,10 @@ export class Boot extends Component {
         if (this.lineupView) {
             this.lineupView.touchStart(id, event.getLocation()); return;
         }
-        if (!this.getState() || !this.screen) return;
+        if (!this.screen) return;
         // 编辑器嵌入预览失焦后不一定先收到 window.focus；真实触摸本身即可恢复前台输入。
         // 同一个 TOUCH_START 继续用于选人，不能让用户的第一次拖动只负责解除暂停。
-        const state = this.getState()!; if (state.phase !== 'Aiming') return;
+        const state = this.getState(); if (state?.phase !== 'Aiming') return;
         if (this.lan?.side && state.activeOperatorId !== this.lan.side) return;
         const point = this.screen.toField(event.getLocation());
         const current = this.gesture?.preview();
@@ -266,15 +266,15 @@ export class Boot extends Component {
     private readonly moveTouch = (event: EventTouch): void => {
         const id = event.getID(); if (id === null) return;
         if (this.lineupView) { this.lineupView.touchMove(id, event.getLocation()); return; }
-        if (this.screen) this.gesture?.move(id, this.screen.toField(event.getLocation()));
+        if (this.screen && this.gesture?.tracks(id)) this.gesture.move(id, this.screen.toField(event.getLocation()));
     };
     private readonly endTouch = (event: EventTouch): void => {
         const id = event.getID(); if (id === null) return;
         if (this.lineupView) { this.lineupView.touchEnd(id, event.getLocation()); return; }
-        if (this.paused || !this.screen || !this.getState()) return;
+        if (this.paused || !this.screen || !this.gesture?.tracks(id)) return;
         const launch = this.gesture?.end(id, this.screen.toField(event.getLocation()));
         if (!launch?.aim) return;
-        const state = this.getState()!;
+        const state = this.getState(); if (!state) return;
         const operatorId = this.lan?.side ?? state.activeOperatorId;
         const command = { type: 'Launch' as const, commandId: `${state.matchId}-${operatorId}-${++this.commandSequence}`,
             matchId: state.matchId, turnNumber: state.turnNumber, operatorId, playerId: launch.playerId,
@@ -331,12 +331,13 @@ export class Boot extends Component {
         if (this.feedbackSeconds <= 0) this.feedbackOverlay = null;
         this.collisionCooldown = Math.max(0, this.collisionCooldown - deltaSeconds);
         if (this.skipFrame) this.skipFrame = false; else if (!this.lan?.isNetwork) this.match?.advance(deltaSeconds);
-        this.collectFeedback();
-        this.draw();
-    }
-    private collectFeedback(): void {
         const state = this.getState(); const status = this.getStatus();
-        if (!state || !status) return;
+        if (state && status) {
+            this.collectFeedback(state, status);
+            this.draw(state, status);
+        }
+    }
+    private collectFeedback(state: GameState, status: SimulationStatus): void {
         const events = this.feedbackTracker.observe(state, status.reason);
         let suppressCollision = false;
         for (const event of events) {
@@ -363,8 +364,7 @@ export class Boot extends Component {
         if (!clip || this.background) return;
         this.audioSource?.playOneShot(clip, volume);
     }
-    private draw(): void {
-        const state = this.getState(); const status = this.getStatus();
+    private draw(state = this.getState(), status = this.getStatus()): void {
         if (!state || !status || !this.screen) return;
         let gesture = this.gesture?.preview() ?? null;
         const selected = gesture && state.players.find(player => player.instanceId === gesture!.playerId);
@@ -398,7 +398,8 @@ export class Boot extends Component {
         const lag = status.droppedSeconds > 0.01 ? '卡顿已限步' : '';
         const notices = restriction && lag ? `${restriction} · ${lag}` : restriction || lag;
         this.screen.render(state, gesture, this.message || networkTitle, notices ? `${turnInfo}\n${notices}` : turnInfo,
-            this.physics?.getBallAngle?.() ?? this.remoteBallAngle, this.feedbackOverlay);
+            this.physics?.getBallAngle?.() ?? this.remoteBallAngle, this.feedbackOverlay,
+            status.reason === 'goal' || status.reason === 'kickoff-violation' || status.reason === 'invalid');
     }
     onDestroy(): void {
         if (this.content) view.off('canvas-resize', this.layout, this);

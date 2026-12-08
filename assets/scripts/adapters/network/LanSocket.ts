@@ -88,19 +88,19 @@ export class LanSocketServer {
     }
 }
 
-/** 限定输入IPv4与可选端口，避免把公网网址误当成附近房间。 */
+/** 附近发现返回 IPv4，连接适配层也接受指定端口。 */
 export function lanAddress(input: string): string {
     const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(input.trim());
-    if (!match) throw new Error('请输入房主的 IPv4 地址，例如 192.168.43.1');
+    if (!match) throw new Error('房主的 IPv4 地址无效');
     const parts = match[1].split('.').map(Number);
     const port = match[2] ? Number(match[2]) : lanSettings.port;
     if (parts.some(x => x > 255) || parts[0] === 0 || parts[0] >= 224 || parts[3] === 255 || port < 1 || port > 65535)
-        throw new Error('房主地址或端口无效，请查看 Wi-Fi 网络详情中的网关地址');
+        throw new Error('房主地址或端口无效');
     return `ws://${parts.join('.')}:${port}`;
 }
 export interface LanConnectAttempt { readonly result: Promise<LanPeer>; cancel(): void }
 export function connectLan(input: string): LanConnectAttempt {
-    return connectSocket(lanAddress(input), '无法连接房主，请检查热点、地址和游戏版本');
+    return connectSocket(lanAddress(input), '无法连接房主，请确认对方仍在房间内且连接同一热点或 Wi-Fi');
 }
 /** 远程口令通过 TLS 发送，服务器地址中不携带凭据。 */
 export function remoteAddress(input: string): string {

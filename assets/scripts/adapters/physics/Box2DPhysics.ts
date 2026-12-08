@@ -1,6 +1,7 @@
 import type { Command } from '../../core/Command';
 import type { BodyState, CurveFlight, GameState, Vector2Data } from '../../core/GameState';
 import { curveVelocity } from '../../core/LaunchGesture';
+import { ballRollingVelocity } from '../../core/BallRolling';
 import type { PhysicsFrame, PhysicsPort } from '../../core/PhysicsPort';
 import type { PrototypeConfig } from '../../core/PrototypeConfig';
 import { detectGoal } from '../../core/PrototypeConfig';
@@ -12,7 +13,7 @@ interface BoxBody {
     CreateFixture(definition: BoxFixtureDefinition): unknown;
     GetPosition(): Vector2Data; GetLinearVelocity(): Vector2Data; GetAngle(): number;
     SetLinearVelocity(value: Vector2Data): void; SetAngularVelocity(value: number): void;
-    SetLinearDamping(value: number): void; SetTransformVec(position: Vector2Data, angle: number): void;
+    SetTransformVec(position: Vector2Data, angle: number): void;
     SetAwake(value: boolean): void; SetUserData(value: string): void; GetUserData(): unknown;
     ApplyLinearImpulse(value: Vector2Data, center: Vector2Data, awake: boolean): void;
     GetWorldCenter(): Vector2Data;
@@ -140,9 +141,9 @@ export class Box2DPhysics implements PhysicsPort {
             if (velocity) body.SetLinearVelocity(new this.b2.Vec2(velocity.x, velocity.y));
             else this.curveEnded = true;
         }
-        const ball = this.bodies.get('ball')!; const speed = Math.hypot(ball.GetLinearVelocity().x, ball.GetLinearVelocity().y);
-        ball.SetLinearDamping(speed < this.config.stopSpeed * this.config.ballLowSpeedMultiplier
-            ? this.config.ballLowSpeedDamping : this.config.ballDamping);
+        const ball = this.bodies.get('ball')!;
+        const rolling = ballRollingVelocity(ball.GetLinearVelocity(), seconds, this.config);
+        if (rolling) ball.SetLinearVelocity(new this.b2.Vec2(rolling.x, rolling.y));
         this.world.Step(seconds, 10, 10); this.limitSpeeds();
         for (const [id, body] of this.bodies) {
             const position = releaseWallContact({ position: body.GetPosition(), velocity: body.GetLinearVelocity() },

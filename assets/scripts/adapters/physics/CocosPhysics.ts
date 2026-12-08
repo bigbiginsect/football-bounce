@@ -3,6 +3,7 @@ import { Node, RigidBody2D, CircleCollider2D, BoxCollider2D, Collider2D, ERigidB
 import type { Command } from '../../core/Command';
 import type { BodyState, CurveFlight, GameState } from '../../core/GameState';
 import { curveVelocity } from '../../core/LaunchGesture';
+import { ballRollingVelocity } from '../../core/BallRolling';
 import type { PhysicsPort, PhysicsFrame } from '../../core/PhysicsPort';
 import type { PrototypeConfig } from '../../core/PrototypeConfig';
 import { detectGoal } from '../../core/PrototypeConfig';
@@ -120,7 +121,6 @@ export class CocosPhysics implements PhysicsPort {
             const body = this.bodies.get(id)!;
             body.node.setPosition(data.position.x * PHYSICS_2D_PTM_RATIO, data.position.y * PHYSICS_2D_PTM_RATIO);
             body.linearVelocity = new Vec2(data.velocity.x, data.velocity.y); body.angularVelocity = 0;
-            if (id === 'ball') body.linearDamping = this.config.ballDamping;
             body.wakeUp();
         }
         this.system.physicsWorld.syncSceneToPhysics();
@@ -150,9 +150,8 @@ export class CocosPhysics implements PhysicsPort {
             else this.curveEnded = true;
         }
         const ball = this.bodies.get('ball')!;
-        const speed = ball.linearVelocity.length();
-        ball.linearDamping = speed < this.config.stopSpeed * this.config.ballLowSpeedMultiplier
-            ? this.config.ballLowSpeedDamping : this.config.ballDamping;
+        const rolling = ballRollingVelocity(ball.linearVelocity, seconds, this.config);
+        if (rolling) ball.linearVelocity = new Vec2(rolling.x, rolling.y);
         this.system.physicsWorld.syncSceneToPhysics();
         this.system.step(seconds); this.limitSpeeds();
         this.system.physicsWorld.syncPhysicsToScene();
@@ -179,7 +178,7 @@ export class CocosPhysics implements PhysicsPort {
             ball, ballPlayerContacts, goal: goal === 'blue' ? 'top' : goal === 'red' ? 'bottom' : null,
             ...(this.curveEnded ? { curveEnded: true } : {}) };
     }
-    /** 仅供本地球面图案显示；角度尚未进入跨设备权威状态。 */
+    /** 绕场地法线的物理自旋，随联机快照作为绘制数据发送。 */
     getBallAngle(): number { return this.bodies.get('ball')!.node.angle; }
     stop(): void {
         this.strongestImpact = 0; this.ballPlayerContacts.clear();

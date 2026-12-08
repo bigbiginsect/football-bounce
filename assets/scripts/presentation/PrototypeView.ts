@@ -8,11 +8,15 @@ import { getPlayerTemplate, matchPlayerTemplate, playerGameplayValues } from '..
 import type { MatchOverlay, MatchSide } from './MatchFeedback';
 import { matchClock, sideLabel } from './MatchFeedback';
 import { avatarName, drawConditionBadge } from './PlayerInfoView';
+import { BallSurface } from './BallSurface';
 
 const pixelsPerMeter = 80;
 const hudBottom = 476;
 const goalMargin = 8;
-/** 位置读取权威状态；本地皮球图案角度读取物理刚体。物理节点不挂在本视图下。 */
+
+function samePoint(a: Vector2Data, b: Vector2Data): boolean { return a.x === b.x && a.y === b.y; }
+
+/** 从权威位置和自旋绘制皮球，物理节点不挂在本视图下。 */
 export class PrototypeView {
     readonly root: Node;
     private readonly field: UITransform;
@@ -21,6 +25,8 @@ export class PrototypeView {
     private readonly hud: Node;
     private readonly modeButton?: Node;
     private readonly bodies: Graphics;
+    private readonly ball: Graphics;
+    private readonly ballSurface = new BallSurface();
     private readonly portraitLayer: Node;
     private readonly portraitNodes = new Map<string, { node: Node; templateId: string }>();
     private readonly powerCircle: Graphics;
@@ -36,6 +42,10 @@ export class PrototypeView {
     private readonly resultPanel: Node;
     private readonly resultTitle: Label;
     private readonly resultScore: Label;
+    private bodyFrame?: GameState;
+    private ballFrame?: { readonly matchId: string; readonly position: Vector2Data; readonly angle: number; readonly respotted: boolean };
+    private powerFrame?: readonly number[];
+    private aimFrame?: readonly number[];
 
     constructor(parent: Node, private readonly camera: Camera, private readonly config: PrototypeConfig, restart: () => void,
         editLineups: () => void,
@@ -70,6 +80,7 @@ export class PrototypeView {
         g.rect(-120, -h / 2, 240, 115); g.rect(-120, h / 2 - 115, 240, 115); g.stroke();
         this.powerCircle = this.node(field, 'PowerCircle', w, h).addComponent(Graphics);
         this.bodies = this.node(field, 'Bodies', w, h).addComponent(Graphics);
+        this.ball = this.node(field, 'Ball', w, h).addComponent(Graphics);
         this.portraitLayer = this.node(field, 'Portraits', w, h);
         this.aim = this.node(field, 'Aim', w, h).addComponent(Graphics);
         this.footer = this.node(this.root, 'MatchFooter', 680, 0);
@@ -260,8 +271,17 @@ export class PrototypeView {
         const local = this.field.convertToNodeSpaceAR(world);
         return { x: local.x / pixelsPerMeter, y: local.y / pixelsPerMeter };
     }
-    render(state: GameState, gesture: ReturnType<LaunchGesture['preview']>, status: string, info: string,
-        ballAngle = 0, feedback: MatchOverlay | null = null): void {
+    private drawBodies(state: GameState): void {
+        const previous = this.bodyFrame;
+        // 皮球运动不会使静止球员的网格失效。
+        if (previous && previous.activeOperatorId === state.activeOperatorId
+            && previous.players.length === state.players.length && state.players.every((player, index) => {
+                const last = previous.players[index];
+                return player.instanceId === last.instanceId && player.ownerId === last.ownerId && player.templateId === last.templateId
+                    && samePoint(player.position, last.position)
+                    && state.conditions.values[player.templateId] === previous.conditions.values[last.templateId];
+            })) return;
+        this.bodyFrame = state;
         const g = this.bodies; g.clear();
         for (const player of state.players) {
             g.fillColor = player.ownerId === 'blue' ? new Color(68, 167, 255) : new Color(245, 105, 102);
@@ -276,29 +296,38 @@ export class PrototypeView {
                 drawConditionBadge(g, condition, x, player.position.y * pixelsPerMeter, 19);
             }
         }
-        this.drawBall(g, state.ball.position.x * pixelsPerMeter, state.ball.position.y * pixelsPerMeter,
-            this.config.ballRadius * pixelsPerMeter, ballAngle, state.ball.velocity);
-        const a = this.aim; a.clear();
-        const powerCircle = this.powerCircle; powerCircle.clear();
-        if (gesture) {
-            const player = state.players.find(p => p.instanceId === gesture.playerId)!;
-            const x = player.position.x * pixelsPerMeter; const y = player.position.y * pixelsPerMeter;
-            const power = Math.max(0, Math.min(1, gesture.aim?.power ?? 0));
-            const maxRadius = this.catalog
-                ? playerGameplayValues(matchPlayerTemplate(getPlayerTemplate(this.catalog, player.templateId), player, state), this.config)
-                    .powerCircleMaxRadius
-                : this.config.powerCircleMaxRadius;
-            const radius = this.config.playerRadius + (maxRadius - this.config.playerRadius) * power;
-            powerCircle.fillColor = new Color(255, 205, 135, Math.round(255 * this.config.powerCircleOpacity));
-            powerCircle.circle(x, y, radius * pixelsPerMeter); powerCircle.fill();
+    }
+    private drawAim(state: GameState, gesture: ReturnType<LaunchGesture['preview']>): void {
+        const player = gesture && state.players.find(p => p.instanceId === gesture.playerId);
+        if (!player) {
+            if (this.powerFrame) { this.powerCircle.clear(); this.powerFrame = undefined; }
+            if (this.aimFrame) { this.aim.clear(); this.aimFrame = undefined; }
+            return;
         }
-        if (gesture?.aim) {
-            const player = state.players.find(p => p.instanceId === gesture.playerId)!;
-            const guide = aimGuide(player, state, gesture.aim.direction, this.config);
+        const x = player.position.x * pixelsPerMeter; const y = player.position.y * pixelsPerMeter;
+        const shot = gesture?.aim;
+        const power = Math.max(0, Math.min(1, shot?.power ?? 0));
+        const maxRadius = this.catalog
+            ? playerGameplayValues(matchPlayerTemplate(getPlayerTemplate(this.catalog, player.templateId), player, state), this.config)
+                .powerCircleMaxRadius
+            : this.config.powerCircleMaxRadius;
+        const radius = this.config.playerRadius + (maxRadius - this.config.playerRadius) * power;
+        const powerFrame = [x, y, radius];
+        if (!powerFrame.every((value, index) => value === this.powerFrame?.[index])) {
+            this.powerFrame = powerFrame;
+            const circle = this.powerCircle; circle.clear();
+            circle.fillColor = new Color(255, 205, 135, Math.round(255 * this.config.powerCircleOpacity));
+            circle.circle(x, y, radius * pixelsPerMeter); circle.fill();
+        }
+        if (shot) {
+            const guide = aimGuide(player, state, shot.direction, this.config);
             const direction = guide.direction;
-            const x = player.position.x * pixelsPerMeter; const y = player.position.y * pixelsPerMeter;
             const length = guide.length * pixelsPerMeter;
-            const bend = (gesture.aim.curve ?? 0) * guide.maxBend * pixelsPerMeter;
+            const bend = (shot.curve ?? 0) * guide.maxBend * pixelsPerMeter;
+            const aimFrame = [x, y, direction.x, direction.y, length, bend];
+            if (aimFrame.every((value, index) => value === this.aimFrame?.[index])) return;
+            this.aimFrame = aimFrame;
+            const a = this.aim; a.clear();
             const dash = this.config.aimDashLength * pixelsPerMeter;
             const spacing = (this.config.aimDashLength + this.config.aimDashGap) * pixelsPerMeter;
             const drawDashes = (offsetX: number, offsetY: number): void => {
@@ -328,7 +357,15 @@ export class PrototypeView {
             drawDashes(0, 0);
             a.strokeColor = new Color(255, 255, 255, 235); a.lineWidth = 2;
             drawDashes(-direction.y * 1.2, direction.x * 1.2);
+        } else if (this.aimFrame) {
+            this.aim.clear(); this.aimFrame = undefined;
         }
+    }
+    render(state: GameState, gesture: ReturnType<LaunchGesture['preview']>, status: string, info: string,
+        ballAngle = 0, feedback: MatchOverlay | null = null, ballRespotted = false): void {
+        this.drawBodies(state);
+        this.drawBall(state, ballAngle, ballRespotted);
+        this.drawAim(state, gesture);
         const activeSide = state.activeOperatorId as MatchSide;
         const turnSeconds = Math.max(0, Math.ceil(state.clock.turnRemainingMs / 1000));
         const warning = state.phase === 'Aiming' && turnSeconds <= 5;
@@ -357,50 +394,34 @@ export class PrototypeView {
             this.eventDetail.string = feedback.detail;
         }
     }
-    private drawBall(g: Graphics, x: number, y: number, radius: number, angleDegrees: number,
-        velocity: Vector2Data): void {
-        const speed = Math.hypot(velocity.x, velocity.y);
-        const motionX = speed > 1e-6 ? velocity.x / speed * Math.min(3, speed * 0.3) : 0;
-        const motionY = speed > 1e-6 ? velocity.y / speed * Math.min(3, speed * 0.3) : 0;
-        // 落地阴影稍微拖在平动方向后方；球面光照固定，黑块和金色旋转标记跟随刚体角度。
-        g.fillColor = new Color(4, 28, 28, 105); g.circle(x + 2 - motionX, y - 4 - motionY, radius * 1.08); g.fill();
-        g.fillColor = new Color(203, 207, 199); g.circle(x, y - radius * 0.04, radius); g.fill();
-        g.fillColor = new Color(248, 246, 229); g.circle(x - radius * 0.04, y + radius * 0.08, radius * 0.91); g.fill();
-        g.fillColor = new Color(255, 255, 250, 210); g.circle(x - radius * 0.32, y + radius * 0.38, radius * 0.23); g.fill();
-        g.strokeColor = new Color(28, 31, 35); g.lineWidth = Math.max(1, radius * 0.1);
-        g.circle(x, y, radius); g.stroke();
-        const angle = angleDegrees * Math.PI / 180;
-        const polygon = (cx: number, cy: number, size: number, rotation: number): void => {
-            for (let vertex = 0; vertex <= 5; vertex++) {
-                const theta = rotation + (vertex % 5) * Math.PI * 2 / 5;
-                const px = cx + Math.cos(theta) * size; const py = cy + Math.sin(theta) * size;
-                if (vertex === 0) g.moveTo(px, py); else g.lineTo(px, py);
-            }
-            g.fill();
-        };
-        g.fillColor = new Color(25, 28, 32);
-        polygon(x, y, radius * 0.36, angle - Math.PI / 2);
-        for (let panel = 0; panel < 5; panel++) {
-            const direction = angle - Math.PI / 2 + panel * Math.PI * 2 / 5;
-            // 一块近处黑面稍大，模拟球面透视并打破五重重复，避免快转时看起来突然反向。
-            const distance = panel === 0 ? 0.66 : 0.73;
-            const size = panel === 0 ? 0.32 : 0.23;
-            polygon(x + Math.cos(direction) * radius * distance,
-                y + Math.sin(direction) * radius * distance, radius * size, direction);
-            g.moveTo(x + Math.cos(direction) * radius * 0.36, y + Math.sin(direction) * radius * 0.36);
-            g.lineTo(x + Math.cos(direction) * radius * 0.5, y + Math.sin(direction) * radius * 0.5);
-            g.stroke();
+    private drawBall(state: GameState, angle: number, respotted: boolean): void {
+        const position = state.ball.position;
+        const previous = this.ballFrame;
+        const reset = !previous || previous.matchId !== state.matchId || (respotted && !previous.respotted);
+        this.ballFrame = { matchId: state.matchId, position, angle, respotted };
+        if (reset) this.ballSurface.reset();
+        else if (samePoint(position, previous.position) && angle === previous.angle) return;
+        else this.ballSurface.move(position.x - previous.position.x, position.y - previous.position.y,
+            this.config.ballRadius, angle - previous.angle);
+
+        const g = this.ball;
+        const x = position.x * pixelsPerMeter, y = position.y * pixelsPerMeter;
+        const r = this.config.ballRadius * pixelsPerMeter;
+        g.clear();
+        // 阴影和球体照明跟随场地光源，球面拼片独立滚动。
+        g.fillColor = new Color(5, 24, 19, 112); g.ellipse(x + r * 0.28, y - r * 0.38, r * 1.02, r * 0.80); g.fill();
+        g.fillColor = new Color(148, 156, 148); g.circle(x, y, r); g.fill();
+        g.fillColor = new Color(216, 219, 206); g.circle(x - r * 0.05, y + r * 0.07, r * 0.92); g.fill();
+        g.fillColor = new Color(245, 244, 232); g.circle(x - r * 0.12, y + r * 0.16, r * 0.76); g.fill();
+        g.fillColor = new Color(255, 254, 248, 200); g.circle(x - r * 0.28, y + r * 0.36, r * 0.32); g.fill();
+        for (const { vertices, normal } of this.ballSurface.visiblePatches()) {
+            const light = Math.round(Math.max(0, normal.z * 0.7 - normal.x * 0.38 + normal.y * 0.45) * 33);
+            g.fillColor = new Color(24 + light, 29 + light, 32 + light);
+            const first = vertices[0];
+            g.moveTo(x + first.x * r, y + first.y * r);
+            for (const point of vertices.slice(1)) g.lineTo(x + point.x * r, y + point.y * r);
+            g.lineTo(x + first.x * r, y + first.y * r); g.fill();
         }
-        const markerDirection = angle + Math.PI * 0.17;
-        g.fillColor = new Color(255, 183, 39);
-        g.circle(x + Math.cos(markerDirection) * radius * 0.48,
-            y + Math.sin(markerDirection) * radius * 0.48, radius * 0.105); g.fill();
-        g.strokeColor = new Color(255, 235, 151, 220); g.lineWidth = Math.max(1, radius * 0.075);
-        const tangentX = -Math.sin(markerDirection); const tangentY = Math.cos(markerDirection);
-        const markerX = x + Math.cos(markerDirection) * radius * 0.48;
-        const markerY = y + Math.sin(markerDirection) * radius * 0.48;
-        g.moveTo(markerX - tangentX * radius * 0.12, markerY - tangentY * radius * 0.12);
-        g.lineTo(markerX + tangentX * radius * 0.12, markerY + tangentY * radius * 0.12); g.stroke();
     }
     dispose(): void { if (isValid(this.root, true)) this.root.destroy(); }
 }

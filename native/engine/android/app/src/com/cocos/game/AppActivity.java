@@ -77,6 +77,7 @@ public class AppActivity extends CocosActivity {
 
     @Override
     protected void onResume() {
+        LanRoomDiscovery.setForeground(true);
         super.onResume();
         hideSystemBars();
         SDKWrapper.shared().onResume();
@@ -84,6 +85,7 @@ public class AppActivity extends CocosActivity {
 
     @Override
     protected void onPause() {
+        LanRoomDiscovery.setForeground(false);
         super.onPause();
         SDKWrapper.shared().onPause();
     }
