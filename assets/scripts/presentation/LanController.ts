@@ -4,13 +4,14 @@ import type { ConditionSession, GameState } from '../core/GameState';
 import type { MatchLineups } from '../core/Lineup';
 import type { PlayerCatalog } from '../core/PlayerCatalog';
 import type { PrototypeConfig } from '../core/PrototypeConfig';
-import type { LanSide, RoomStatus, SimulationStatus, TeamSelection } from '../core/LanProtocol';
+import { lanSignature, type LanSide, type RoomStatus, type SimulationStatus, type TeamSelection } from '../core/LanProtocol';
 import { LanHost } from '../application/LanHost';
 import { LanClient } from '../application/LanClient';
 import type { LocalMatch, CommandResult } from '../application/LocalMatch';
-import { connectLan, connectRemote, LanConnectAttempt, LanSocketServer } from '../adapters/network/LanSocket';
+import { connectLan, connectRemote, LanSocketServer, listRemoteRooms, remoteServerEndpoint,
+    type LanConnectAttempt, type RemoteListAttempt } from '../adapters/network/LanSocket';
 import { lanDiscovery, type NearbyRoom } from '../adapters/network/LanDiscovery';
-import { isRoomCode, RemoteRequest } from '../core/RemoteProtocol';
+import { remoteSettings, type RemoteRequest } from '../core/RemoteProtocol';
 import { LanMenuView } from './LanMenuView';
 
 interface LanControllerHooks {
@@ -32,6 +33,9 @@ export class LanController {
     private attempt?: LanConnectAttempt;
     private searchTimer?: ReturnType<typeof setTimeout>;
     private nearbyOpen = false;
+    private remoteOpen = false;
+    private remoteSearch?: RemoteListAttempt;
+    private remoteTimer?: ReturnType<typeof setTimeout>;
     private nearbyCode?: string;
     private room?: RoomStatus;
     private roomConditions: ConditionSession;
@@ -91,17 +95,42 @@ export class LanController {
     }
     private openRemote(): void {
         if (this.isNetwork) return;
+        this.remoteOpen = true;
         this.menu?.dispose(); this.menu = new LanMenuView(this.parent);
-        this.menu.showRemote({
-            create: (address, key) => this.requestRemote(address, key, 'Create', ''),
-            join: (address, key, code) => this.requestRemote(address, key, 'Join', code.toUpperCase().trim()),
+        this.menu.showRemote(Boolean(remoteServerEndpoint), {
+            create: () => this.requestRemote({ action: 'Create', roomCode: '' }),
+            join: code => this.requestRemote({ action: 'Join', roomCode: code }),
+            refresh: () => { this.menu?.setMessage(''); void this.refreshRemote(); },
             back: () => this.openMenu(),
         });
+        void this.refreshRemote();
     }
-    private requestRemote(address: string, key: string, action: 'Create' | 'Join', code: string): void {
-        if (!/^[\x21-\x7e]{12,128}$/.test(key)) { this.menu?.setMessage('请输入电脑显示的12—128位连接口令'); return; }
-        if (action === 'Join' && !isRoomCode(code)) { this.menu?.setMessage('请输入6位字母数字房间码'); return; }
-        void this.joinRoom(address, { action, accessKey: key, roomCode: code });
+    private async refreshRemote(): Promise<void> {
+        const menu = this.menu;
+        if (!this.remoteOpen || !menu || this.isNetwork || this.remoteSearch || !remoteServerEndpoint) return;
+        clearTimeout(this.remoteTimer);
+        const token = this.generation;
+        try {
+            this.remoteSearch = listRemoteRooms(remoteServerEndpoint, lanSignature(this.config, this.catalog));
+            const rooms = await this.remoteSearch.result;
+            if (token === this.generation) menu.setRemoteRooms(rooms);
+        } catch (error) {
+            if (token === this.generation) menu.setRemoteRooms([], error instanceof Error ? error.message : '暂时无法读取房间');
+        } finally {
+            if (token === this.generation) {
+                this.remoteSearch = undefined;
+                this.remoteTimer = setTimeout(() => { void this.refreshRemote(); }, remoteSettings.refreshSeconds * 1000);
+            }
+        }
+    }
+    private stopRemoteSearch(): void {
+        clearTimeout(this.remoteTimer); this.remoteTimer = undefined;
+        this.remoteSearch?.cancel(); this.remoteSearch = undefined;
+    }
+    private requestRemote(request: RemoteRequest): void {
+        if (!this.remoteOpen || this.isNetwork) return;
+        this.stopRemoteSearch();
+        void this.joinRoom(remoteServerEndpoint, request);
     }
     private beginConnection(message: string): number {
         const token = ++this.generation;
@@ -112,9 +141,13 @@ export class LanController {
     }
     private connectionFailed(reason: string): void {
         const nearby = this.nearbyOpen;
+        const remote = this.remoteOpen;
         this.cleanup();
         if (nearby) this.showNearby([], `${reason}，请重新查找`);
-        else this.menu?.restore(reason);
+        else {
+            this.menu?.restore(reason);
+            if (remote) { this.remoteOpen = true; void this.refreshRemote(); }
+        }
     }
     private async createRoom(): Promise<void> {
         if (this.isNetwork) return;
@@ -160,6 +193,7 @@ export class LanController {
     }
     private roomChanged(room: RoomStatus): void {
         if (this.closing || this.disposed) return;
+        this.remoteOpen = false;
         if (this.host && room.connected) lanDiscovery.stopAdvertising();
         const newRound = this.room?.round !== room.round;
         this.room = room;
@@ -189,8 +223,8 @@ export class LanController {
     rematch(): void { if (this.host) this.host.rematch(); else this.client?.rematch(); }
     tick(seconds: number): void { this.host?.tick(seconds); this.client?.tick(seconds); }
     interrupt(): void {
-        this.menu?.clearAccessKey();
-        if (this.isNetwork) this.end('游戏切到后台，房间已关闭，请重新连接');
+        if (this.remoteOpen) this.openMenu('返回后可重新打开远程联机');
+        else if (this.isNetwork) this.end('游戏切到后台，房间已关闭，请重新连接');
         else if (this.nearbyOpen) this.openMenu('返回后可重新查找附近房间');
     }
     private end(reason: string): void {
@@ -205,6 +239,7 @@ export class LanController {
         this.attempt?.cancel(); this.attempt = undefined;
         this.server?.close(); this.server = undefined;
         clearTimeout(this.searchTimer); this.searchTimer = undefined;
+        this.stopRemoteSearch(); this.remoteOpen = false;
         lanDiscovery.stop(); this.nearbyOpen = false; this.nearbyCode = undefined;
         this.room = undefined; this.choosing = false; this.closing = false;
     }

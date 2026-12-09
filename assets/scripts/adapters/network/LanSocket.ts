@@ -1,5 +1,9 @@
 import type { LanPeer } from '../../application/LanTransport';
-import { lanSettings } from '../../core/LanProtocol';
+import { decodeLan, lanSettings } from '../../core/LanProtocol';
+import { parseRemoteRoomList, remoteSettings, type RemoteHello, type RemoteRoomSummary } from '../../core/RemoteProtocol';
+
+// 打包前填写自己的稳定公网 WSS 入口。此值随 APK 分发，只存放地址。
+export const remoteServerEndpoint: string = '';
 
 interface NativeConnection {
     readonly readyState: number;
@@ -99,14 +103,15 @@ export function lanAddress(input: string): string {
     return `ws://${parts.join('.')}:${port}`;
 }
 export interface LanConnectAttempt { readonly result: Promise<LanPeer>; cancel(): void }
+export interface RemoteListAttempt { readonly result: Promise<readonly RemoteRoomSummary[]>; cancel(): void }
 export function connectLan(input: string): LanConnectAttempt {
     return connectSocket(lanAddress(input), '无法连接房主，请确认对方仍在房间内且连接同一热点或 Wi-Fi');
 }
-/** 远程口令通过 TLS 发送，服务器地址中不携带凭据。 */
+/** 远程消息只通过 TLS 发送，预设地址中不携带凭据。 */
 export function remoteAddress(input: string): string {
     const value = input.trim();
     const parts = /^wss:\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?(\/[^\s?#]*)?$/i.exec(value);
-    if (value.length > 300 || !parts) throw new Error('请输入加密的 wss:// 服务器地址，口令填在下面的口令栏');
+    if (value.length > 300 || !parts) throw new Error('安装包的远程服务器地址无效，请使用配置了 wss:// 入口的版本');
     const [, host, port, path] = parts;
     if (host[0] === '[') {
         const ip = host.slice(1, -1); const halves = ip.split('::');
@@ -121,7 +126,35 @@ export function remoteAddress(input: string): string {
     return `wss://${host}${port ? `:${Number(port)}` : ''}${path ?? '/football'}`;
 }
 export function connectRemote(input: string): LanConnectAttempt {
-    return connectSocket(remoteAddress(input), '无法连接服务器，请检查地址、服务运行状态和公网入口');
+    return connectSocket(remoteAddress(input), '无法连接电脑服务，请确认服务和公网入口正在运行');
+}
+export function listRemoteRooms(endpoint: string, signature: string): RemoteListAttempt {
+    const attempt = connectRemote(endpoint);
+    let cancelled = false;
+    let cancel = () => attempt.cancel();
+    const result = attempt.result.then(peer => new Promise<readonly RemoteRoomSummary[]>((resolve, reject) => {
+        if (cancelled) { reject(new Error('已取消查找')); return; }
+        const finish = (rooms: readonly RemoteRoomSummary[] | Error): void => {
+            clearTimeout(timeout);
+            peer.onClose = undefined; peer.onMessage = undefined;
+            peer.close();
+            cancel = () => {};
+            if (rooms instanceof Error) reject(rooms); else resolve(rooms);
+        };
+        const timeout = setTimeout(() => finish(new Error('读取远程房间超时')), lanSettings.handshakeSeconds * 1000);
+        cancel = () => finish(new Error('已取消查找'));
+        peer.onClose = () => finish(new Error('读取房间时电脑服务已断开'));
+        peer.onMessage = data => {
+            const message = decodeLan(data);
+            if (message?.type === 'Ended' && typeof message.reason === 'string') {
+                finish(new Error(message.reason.slice(0, 160))); return;
+            }
+            finish(parseRemoteRoomList(message) ?? new Error('收到不兼容的房间列表'));
+        };
+        const request: RemoteHello = { type: 'RemoteHello', action: 'List', roomCode: '', protocol: remoteSettings.protocol, signature };
+        try { peer.send(JSON.stringify(request)); } catch { finish(new Error('无法向电脑服务请求房间列表')); }
+    }));
+    return { result, cancel: () => { cancelled = true; cancel(); } };
 }
 function connectSocket(address: string, failureMessage: string): LanConnectAttempt {
     const socket = new WebSocket(address);

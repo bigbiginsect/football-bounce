@@ -8,13 +8,14 @@ const { LanClient } = require('../.test-output/application/LanClient.js');
 const { prototypeConfig, freezeConfig } = require('../.test-output/core/PrototypeConfig.js');
 const { parsePlayerCatalog } = require('../.test-output/core/PlayerCatalog.js');
 const { defaultLineups } = require('../.test-output/core/Lineup.js');
+const { lanSignature } = require('../.test-output/core/LanProtocol.js');
+const { remoteSettings } = require('../.test-output/core/RemoteProtocol.js');
 let box2d;
 try { box2d = require(process.env.CREATOR_BOX2D_MODULE_PATH || '../server/node_modules/@cocos/box2d'); } catch {}
-const accessKey = 'runtime-test-12345678';
-test('电脑启动配置校验、默认随机口令与WebSocket发送/非法消息关闭', () => {
+test('电脑启动配置校验、默认回环监听与WebSocket发送/非法消息关闭', () => {
     assert.equal(serverConfig({}).port, 8766);
-    assert.notEqual(serverConfig({}).accessKey, serverConfig({}).accessKey);
-    for (const env of [{ FOOTBALL_PORT: 'bad' }, { FOOTBALL_ACCESS_KEY: 'short' }, { FOOTBALL_MAX_ROOMS: '999' }, { FOOTBALL_WS_PATH: '/healthz' }])
+    assert.equal(serverConfig({}).host, '127.0.0.1');
+    for (const env of [{ FOOTBALL_PORT: 'bad' }, { FOOTBALL_MAX_ROOMS: '999' }, { FOOTBALL_WS_PATH: '/healthz' }])
         assert.throws(() => serverConfig(env));
     const socket = new EventEmitter(); socket.readyState = 1; socket.bufferedAmount = 0;
     socket.send = (data, cb) => { socket.sent = data; cb?.(); };
@@ -34,7 +35,7 @@ test('真实服务组合层用Box2D贯通两远程客户端、连续运动与关
         close(cb) { cb?.(); }
     }
     const server = createComputerServer({ WebSocketServer: Wss, box2d,
-        config: serverConfig({ FOOTBALL_ACCESS_KEY: accessKey }), runtime: path.resolve(__dirname, '../.test-output'),
+        config: serverConfig({}), runtime: path.resolve(__dirname, '../.test-output'),
         logger: { log() {}, error: reason => assert.fail(reason) } });
     t.after(() => server.close());
     assert.equal(wss.options.maxPayload, 65536); assert.equal(wss.options.perMessageDeflate, false);
@@ -52,7 +53,7 @@ test('真实服务组合层用Box2D贯通两远程客户端、连续运动与关
         const events = { snapshots: [], ended: [] };
         const client = new LanClient(peer, config, catalog, { welcomed() {}, roomChanged() {},
             snapshot: s => events.snapshots.push(s), rejected: reason => assert.fail(reason), ended: r => events.ended.push(r),
-        }, { action, roomCode, accessKey });
+        }, { action, roomCode });
         clients.push(client); client.start(); pump(); return { client, events };
     };
     const blue = connect('Create'), red = connect('Join', blue.client.getRoom().code);
@@ -72,7 +73,7 @@ test('真实服务组合层用Box2D贯通两远程客户端、连续运动与关
     await server.close(); pump(); assert.deepEqual(server.gateway.getStats(), { rooms: 0, connections: 0 });
     assert.equal(blue.events.ended.length, 1); assert.equal(red.events.ended.length, 1);
 });
-test('真实电脑服务在 WebSocket 上完成校验、双方发射、结算、重开与断线', { timeout: 20000 }, async t => {
+test('真实电脑服务在 WebSocket 上完成大厅浏览、双方发射、结算、重开与断线', { timeout: 20000 }, async t => {
     let dependencies;
     try { dependencies = loadDependencies(); } catch { t.skip('server的ws/Box2D依赖尚未安装，须联网安装后复验'); return; }
     const allowed = await new Promise((resolve, reject) => {
@@ -84,7 +85,7 @@ test('真实电脑服务在 WebSocket 上完成校验、双方发射、结算、
         });
     });
     if (!allowed) { t.skip('沙箱拒绝TCP回环连接'); return; }
-    const server = createComputerServer({ ...dependencies, config: serverConfig({ FOOTBALL_HOST: '127.0.0.1', FOOTBALL_PORT: '0', FOOTBALL_ACCESS_KEY: accessKey }),
+    const server = createComputerServer({ ...dependencies, config: serverConfig({ FOOTBALL_PORT: '0' }),
         runtime: path.resolve(__dirname, '../.test-output'), logger: { log() {}, error() {} } });
     t.after(() => server.close()); const address = await server.listen();
     const health = await fetch(`http://127.0.0.1:${address.port}/healthz`); assert.deepEqual(await health.json(), { ok: true });
@@ -98,10 +99,22 @@ test('真实电脑服务在 WebSocket 上完成校验、双方发射、结算、
             await pause();
         }
     };
-    const connect = async (action, roomCode = '', key = accessKey) => {
+    const open = async () => {
         const socket = new WebSocket(`ws://127.0.0.1:${address.port}/football`);
         t.after(() => socket.close());
         await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+        return socket;
+    };
+    const query = async (protocol = remoteSettings.protocol) => {
+        const socket = await open();
+        let response, closed = false;
+        socket.onmessage = event => { response = JSON.parse(event.data); };
+        socket.onclose = () => { closed = true; };
+        socket.send(JSON.stringify({ type: 'RemoteHello', action: 'List', roomCode: '', protocol, signature: lanSignature(config, catalog) }));
+        return waitFor(() => closed && response);
+    };
+    const connect = async (action, roomCode = '') => {
+        const socket = await open();
         const peer = { send: data => socket.send(data), close: () => socket.close() };
         const session = { socket, frames: new Map(), pongs: 0 };
         socket.onmessage = event => {
@@ -114,15 +127,24 @@ test('真实电脑服务在 WebSocket 上完成校验、双方发射、结算、
                 session.frames.set(`${state.matchId}:${state.revision}`, state);
                 if (session.frames.size > 40) session.frames.delete(session.frames.keys().next().value);
             }, rejected: reason => { session.rejection = reason; }, ended: reason => { session.ended = reason; },
-        }, { action, roomCode, accessKey: key });
+        }, { action, roomCode });
         session.client = client; client.start();
         await waitFor(() => client.getRoom() || session.ended);
         return session;
     };
-    const refused = await connect('Create', '', 'wrong-key-12345678');
-    assert.equal(refused.ended, '连接口令错误');
-    assert.equal(server.gateway.getStats().rooms, 0);
-    const blue = await connect('Create'); const red = await connect('Join', blue.client.getRoom().code);
+    assert.match((await query(3)).reason, /不一致/);
+    assert.deepEqual(await query(), { type: 'RemoteRoomList', rooms: [] });
+    const blue = await connect('Create'), another = await connect('Create');
+    const blueCode = blue.client.getRoom().code, anotherCode = another.client.getRoom().code;
+    const listed = (await query()).rooms;
+    assert.deepEqual(listed, [{ code: blueCode, status: 'Waiting' }, { code: anotherCode, status: 'Waiting' }]);
+    assert.deepEqual(server.gateway.getStats(), { rooms: 2, connections: 2 });
+    const red = await connect('Join', listed[0].code);
+    assert.deepEqual((await query()).rooms, [{ code: blueCode, status: 'Selecting' }, listed[1]]);
+    assert.match((await connect('Join', blueCode)).ended, /已满/);
+    another.client.close();
+    await waitFor(() => server.gateway.getStats().rooms === 1);
+    assert.match((await connect('Join', anotherCode)).ended, /不存在/);
     assert.equal(blue.client.side, 'blue'); assert.equal(red.client.side, 'red');
     const parties = [blue, red];
     const ping = async () => {
@@ -142,6 +164,7 @@ test('真实电脑服务在 WebSocket 上完成校验、双方发射、结算、
     };
     ready();
     let state = await waitFor(() => shared(frame => frame.phase === 'Aiming'));
+    assert.deepEqual((await query()).rooms, [{ code: blueCode, status: 'Playing' }]);
     const firstMatch = state.matchId;
     const acted = new Set();
     for (let shot = 0; shot < 2; shot++) {
@@ -168,6 +191,7 @@ test('真实电脑服务在 WebSocket 上完成校验、双方发射、结算、
     }
     const finished = await waitFor(() => shared(frame => frame.phase === 'Finished'));
     assert.equal(finished.clock.remainingMs, 0); assert.ok(finished.result);
+    assert.deepEqual((await query()).rooms, [{ code: blueCode, status: 'Finished' }]);
 
     blue.client.rematch();
     await waitFor(() => parties.every(({ client }) => client.getRoom().round === 2 && client.getRoom().stage === 'Selecting'));
@@ -177,5 +201,5 @@ test('真实电脑服务在 WebSocket 上完成校验、双方发射、结算、
     await waitFor(() => blue.ended);
     assert.match(blue.ended, /断开/);
     await waitFor(() => server.gateway.getStats().connections === 0);
-    assert.equal(server.gateway.getStats().rooms, 0);
+    assert.deepEqual((await query()).rooms, []);
 });

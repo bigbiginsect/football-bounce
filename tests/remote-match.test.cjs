@@ -7,15 +7,16 @@ const { prototypeConfig, freezeConfig, createStandardMatchState } = require('../
 const { parsePlayerCatalog, createPlayerConditions } = require('../.test-output/core/PlayerCatalog.js');
 const { defaultLineups } = require('../.test-output/core/Lineup.js');
 const { lanSignature } = require('../.test-output/core/LanProtocol.js');
+const { remoteSettings } = require('../.test-output/core/RemoteProtocol.js');
 const catalog = parsePlayerCatalog(require('../assets/resources/config/players.json'));
-const config = freezeConfig(prototypeConfig), accessKey = 'test-key-12345678';
+const config = freezeConfig(prototypeConfig);
 const selection = { formationId: '2-1-2', templateIds: defaultLineups().blue.map(p => p.templateId) };
 function fixture(patch = {}, limits = {}) {
     const cfg = freezeConfig({ ...config, ...patch });
     const queue = [], clients = [], matches = new Map(), ended = [];
     let sequence = 0;
     const pump = () => { let n = 0; while (queue.length) { assert.ok(++n < 1000); queue.shift()(); } };
-    const gateway = new RemoteGateway({ config: cfg, catalog, authenticate: key => key === accessKey,
+    const gateway = new RemoteGateway({ config: cfg, catalog,
         roomCode: () => (++sequence).toString(16).toUpperCase().padStart(6, '0'), roomId: () => `remote-${sequence}`,
         conditions: () => createPlayerConditions(catalog, sequence), ...limits,
         hooks: code => ({ createMatch(lineups, id, conditions) {
@@ -25,7 +26,7 @@ function fixture(patch = {}, limits = {}) {
             matches.set(code, match); return match;
         }, ballAngle: () => 3, roomChanged() {}, ended: reason => ended.push([code, reason]) }),
     });
-    const connect = (action = 'Create', roomCode = '', key = accessKey, configOverride = cfg) => {
+    const connect = (action = 'Create', roomCode = '', configOverride = cfg) => {
         let closed = false;
         const server = { send: data => { if (closed) throw Error('closed'); queue.push(() => clientPeer.onMessage?.(data)); },
             close: () => { if (closed) return; closed = true; queue.push(() => clientPeer.onClose?.()); } };
@@ -36,7 +37,7 @@ function fixture(patch = {}, limits = {}) {
         const client = new LanClient(clientPeer, configOverride, catalog, {
             welcomed: c => events.conditions = c, roomChanged: r => events.rooms.push(r),
             snapshot: state => events.snapshots.push(state), rejected: r => events.rejections.push(r), ended: r => events.ended.push(r),
-        }, { action, roomCode, accessKey: key });
+        }, { action, roomCode });
         clients.push(client); client.start(); pump();
         return { client, peer: clientPeer, events, get code() { return client.getRoom()?.code; } };
     };
@@ -81,10 +82,9 @@ test('蓝红网络连接均拒绝冒充另一方、重复、过期及跨局发�
     client.peer.send(JSON.stringify({ type: 'Launch', command })); f.pump();
     assert.equal(client.events.rejections.at(-1), 'WrongMatch'); f.gateway.close();
 });
-test('远程口令、版本、房间码、满房及服务容量明确拒绝且不占用席位', () => {
+test('远程版本、房间不存在、满房及服务容量明确拒绝且不占用席位', () => {
     const f = fixture({}, { maxRooms: 1, maxConnections: 4 });
-    assert.match(f.connect('Create', '', 'wrong-key-12345').events.ended[0], /口令错误/);
-    assert.match(f.connect('Create', '', accessKey, freezeConfig({ ...config, maxSpeed: 16 })).events.ended[0], /不一致/);
+    assert.match(f.connect('Create', '', freezeConfig({ ...config, maxSpeed: 16 })).events.ended[0], /不一致/);
     assert.match(f.connect('Join', 'ABCDEF').events.ended[0], /不存在/);
     const blue = f.connect(), red = f.connect('Join', blue.code);
     assert.match(f.connect('Join', blue.code).events.ended[0], /已满/);
@@ -100,7 +100,7 @@ test('远程红队欢迎消息发送失败后，同一房间可接收下一名�
     const peer = { send() { throw Error('closed'); }, close() { closes++; } };
     f.gateway.attach(peer);
     peer.onMessage(JSON.stringify({ type: 'RemoteHello', action: 'Join', roomCode: blue.code,
-        signature: lanSignature(config, catalog), accessKey }));
+        signature: lanSignature(config, catalog), protocol: remoteSettings.protocol }));
     assert.equal(closes, 1);
     assert.deepEqual(f.gateway.getStats(), { rooms: 1, connections: 1 });
     f.pump();

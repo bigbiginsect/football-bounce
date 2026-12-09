@@ -6,7 +6,7 @@ import { cloneLan, decodeLan, lanSettings, lanSignature, validConditions, validR
 import type { RoomStatus, SimulationStatus, ClientMessage, TeamSelection } from '../core/LanProtocol';
 import type { LanPeer } from './LanTransport';
 import type { RemoteHello, RemoteRequest } from '../core/RemoteProtocol';
-import { validRemoteRoom } from '../core/RemoteProtocol';
+import { remoteSettings, validRemoteRoom } from '../core/RemoteProtocol';
 import type { LanSide } from '../core/LanProtocol';
 
 export interface LanClientHooks {
@@ -46,7 +46,7 @@ export class LanClient {
         this.started = true;
         const remoteRequest = this.remoteRequest;
         this.remoteRequest = undefined;
-        this.send(remoteRequest ? { type: 'RemoteHello', signature: this.signature, ...remoteRequest }
+        this.send(remoteRequest ? { type: 'RemoteHello', protocol: remoteSettings.protocol, signature: this.signature, ...remoteRequest }
             : { type: 'Hello', signature: this.signature });
     }
     get side(): LanSide { return this.assignedSide; }

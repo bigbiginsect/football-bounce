@@ -20,12 +20,10 @@ function serverConfig(env) {
         if (!Number.isInteger(v) || v < min || v > max) throw new Error(`${name}范围应为${min}—${max}`);
         return v;
     };
-    const accessKey = env.FOOTBALL_ACCESS_KEY ?? crypto.randomBytes(16).toString('hex');
-    if (!/^[\x21-\x7e]{12,128}$/.test(accessKey)) throw new Error('FOOTBALL_ACCESS_KEY须为12—128位不含空格的ASCII口令');
     const wsPath = env.FOOTBALL_WS_PATH ?? '/football';
     if (!/^\/[a-zA-Z0-9/_-]*$/.test(wsPath) || wsPath === '/healthz') throw new Error('FOOTBALL_WS_PATH无效');
-    return { host: env.FOOTBALL_HOST ?? '0.0.0.0', port: integer('FOOTBALL_PORT', 8766, 0, 65535), path: wsPath,
-        accessKey, maxRooms: integer('FOOTBALL_MAX_ROOMS', 4, 1, 16), maxConnections: integer('FOOTBALL_MAX_CONNECTIONS', 16, 2, 64) };
+    return { host: env.FOOTBALL_HOST ?? '127.0.0.1', port: integer('FOOTBALL_PORT', 8766, 0, 65535), path: wsPath,
+        maxRooms: integer('FOOTBALL_MAX_ROOMS', 4, 1, 16), maxConnections: integer('FOOTBALL_MAX_CONNECTIONS', 16, 2, 64) };
 }
 function socketPeer(socket, maxLength) {
     let closed = false;
@@ -62,9 +60,7 @@ function createComputerServer({ WebSocketServer, box2d, config, runtime = path.r
     const gameConfig = freezeConfig(prototypeConfig);
     const catalog = parsePlayerCatalog(require('../assets/resources/config/players.json'));
     const seed = () => crypto.randomBytes(4).readUInt32LE();
-    const expectedKey = Buffer.from(config.accessKey);
     const gateway = new RemoteGateway({ config: gameConfig, catalog, maxRooms: config.maxRooms, maxConnections: config.maxConnections,
-        authenticate: key => { const received = Buffer.from(key); return received.length === expectedKey.length && crypto.timingSafeEqual(received, expectedKey); },
         roomCode: () => crypto.randomBytes(3).toString('hex').toUpperCase(), roomId: () => `remote-${crypto.randomUUID()}`,
         conditions: () => createPlayerConditions(catalog, seed()), hooks: code => {
             let physics;

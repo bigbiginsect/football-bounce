@@ -6,7 +6,7 @@ const { runSmokeTest } = require('../server/smoke.cjs');
 const runtime = path.resolve(__dirname, '../.test-output');
 const healthy = async () => ({ ok: true, json: async () => ({ ok: true }) });
 
-test('联机自检流程使用真实Box2D与传输事件替身，成功后关闭服务和两个客户端', { timeout: 3000 }, async t => {
+test('联机自检流程使用真实Box2D与传输事件替身，成功后释放服务和所有连接', { timeout: 3000 }, async t => {
     let box2d;
     try { box2d = require(process.env.CREATOR_BOX2D_MODULE_PATH || '../server/node_modules/@cocos/box2d'); }
     catch { t.skip('需要Box2D依赖或CREATOR_BOX2D_MODULE_PATH'); return; }
@@ -23,7 +23,7 @@ test('联机自检流程使用真实Box2D与传输事件替身，成功后关闭
             super(); sockets.push(this);
             const remote = new EventEmitter(); remote.readyState = 1; remote.bufferedAmount = 0;
             remote.send = (data, callback) => { queueMicrotask(() => { if (this.readyState === 1) this.emit('message', Buffer.from(data), false); }); callback?.(); };
-            remote.close = () => this.terminate(); remote.terminate = remote.close;
+            remote.close = () => queueMicrotask(() => this.terminate()); remote.terminate = remote.close;
             this.remote = remote;
             queueMicrotask(() => {
                 if (this.readyState === 3) return;
@@ -45,7 +45,7 @@ test('联机自检流程使用真实Box2D与传输事件替身，成功后关闭
             service = createComputerServer(options); t.after(() => service.close()); return service;
         },
     });
-    assert.equal(sockets.length, 2); assert.ok(sockets.every(s => s.readyState === 3));
+    assert.equal(sockets.length, 3); assert.ok(sockets.every(s => s.readyState === 3));
     assert.equal(wss.stopped, true); assert.deepEqual(service.gateway.getStats(), { rooms: 0, connections: 0 });
     assert.equal(messages.at(-1), '权威发射与双端快照同步通过');
 });

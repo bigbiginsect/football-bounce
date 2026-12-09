@@ -1,7 +1,7 @@
 import type { PrototypeConfig } from '../core/PrototypeConfig';
 import type { ConditionSession } from '../core/GameState';
 import type { PlayerCatalog } from '../core/PlayerCatalog';
-import { isRoomCode, parseRemoteHello, remoteSettings } from '../core/RemoteProtocol';
+import { isRoomCode, parseRemoteHello, remoteSettings, type RemoteRoomSummary } from '../core/RemoteProtocol';
 import { lanSettings, lanSignature } from '../core/LanProtocol';
 import { RemoteRoom } from './RemoteRoom';
 import type { LanHostHooks } from './LanHost';
@@ -9,7 +9,6 @@ import type { LanPeer } from './LanTransport';
 
 export interface RemoteGatewayOptions {
     readonly config: PrototypeConfig; readonly catalog: PlayerCatalog;
-    readonly authenticate: (accessKey: string) => boolean;
     readonly roomCode: () => string; readonly roomId: () => string;
     readonly conditions: () => ConditionSession;
     readonly hooks: (code: string) => LanHostHooks;
@@ -43,13 +42,22 @@ export class RemoteGateway {
     private handshake(peer: LanPeer, data: unknown): void {
         const message = parseRemoteHello(data);
         if (!message) { this.reject(peer, '远程连接请求无效'); return; }
-        if (!this.options.authenticate(message.accessKey)) { this.reject(peer, '连接口令错误'); return; }
-        if (message.signature !== this.signature) { this.reject(peer, '游戏版本或配置不一致，请安装相同版本'); return; }
+        if (message.protocol !== remoteSettings.protocol || message.signature !== this.signature) {
+            this.reject(peer, '游戏版本或配置不一致，请安装相同版本'); return;
+        }
+        if (message.action === 'List') {
+            const rooms: RemoteRoomSummary[] = Array.from(this.rooms.values(), room => {
+                const status = room.getRoom();
+                return { code: room.code, status: status.connected ? status.stage : 'Waiting' };
+            });
+            this.finish(peer, { type: 'RemoteRoomList', rooms });
+            return;
+        }
         const entry = this.peers.get(peer); if (!entry) return;
         entry.pending = false;
         if (message.action === 'Join') {
             const room = this.rooms.get(message.roomCode);
-            if (!room || !room.attachRed(peer)) this.reject(peer, room ? '房间已满或已关闭' : '房间不存在，请检查房间码');
+            if (!room || !room.attachRed(peer)) this.reject(peer, room ? '房间已满或已关闭' : '房间已不存在');
             return;
         }
         if (this.rooms.size >= (this.options.maxRooms ?? remoteSettings.maxRooms)) { this.reject(peer, '服务房间已满'); return; }
@@ -75,7 +83,10 @@ export class RemoteGateway {
         for (const room of [...this.rooms.values()]) room.tick(seconds);
     }
     private reject(peer: LanPeer, reason: string): void {
-        try { peer.send(JSON.stringify({ type: 'Ended', reason })); } catch { /* 对端可能已断开。 */ }
+        this.finish(peer, { type: 'Ended', reason });
+    }
+    private finish(peer: LanPeer, message: { type: 'Ended'; reason: string } | { type: 'RemoteRoomList'; rooms: RemoteRoomSummary[] }): void {
+        try { peer.send(JSON.stringify(message)); } catch { /* 对端可能已断开。 */ }
         peer.close();
     }
     close(): void {

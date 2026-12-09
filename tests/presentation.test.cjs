@@ -65,31 +65,18 @@ const { parsePlayerCatalog, playerGameplayValues, getPlayerTemplate } =
 const config = freezeConfig(prototypeConfig);
 const catalog = parsePlayerCatalog(require('../assets/resources/config/players.json'));
 
-test('联机输入文字单行居中且两侧留白，底色与 EditBox 的 Sprite 分开绘制', t => {
+test('远程大厅可分页浏览全部房间，列表刷新时一次触摸不会误加其他房间', t => {
   class Graphics { clear() {} roundRect() {} fill() {} }
   class Label { static HorizontalAlign = { LEFT: 0, CENTER: 1 };
     static VerticalAlign = { TOP: 0, CENTER: 1 }; static Overflow = { CLAMP: 1, SHRINK: 2 }; }
   class UITransform {
-    setAnchorPoint(x, y) { this.anchorPoint = { x, y }; }
     setContentSize(width, height) { this.width = width; this.height = height; }
   }
-  class Sprite {}
-  class EditBox {
-    static InputFlag = { DEFAULT: 0, PASSWORD: 1 };
-    static InputMode = { ANY: 0, SINGLE_LINE: 1 };
-    inputMode = EditBox.InputMode.ANY;
-    set textLabel(label) {
-      this.valueLabel = label;
-      if (this.inputMode === EditBox.InputMode.ANY) label.verticalAlign = Label.VerticalAlign.TOP;
-    }
-    get textLabel() { return this.valueLabel; }
-    focus() { this.focused = true; }
-  }
-  Object.assign(cc, { Graphics, Label, EditBox, UITransform, Node: { EventType: { TOUCH_END: 'touch-end' } } });
-  t.after(() => { for (const key of ['Graphics', 'Label', 'EditBox', 'UITransform', 'Node']) delete cc[key]; });
+  Object.assign(cc, { Graphics, Label, UITransform, Node: { EventType: { TOUCH_START: 'touch-start', TOUCH_END: 'touch-end' } } });
+  t.after(() => { for (const key of ['Graphics', 'Label', 'UITransform', 'Node']) delete cc[key]; });
 
   const view = Object.create(LanMenuView.prototype);
-  view.rows = []; view.buttons = [];
+  view.rows = []; view.buttons = []; view.remoteRoomButtons = []; view.remotePage = 0;
   view.node = (parent, name, width, height, y) => {
     const node = {
       name, parent, position: { x: 0, y }, children: [], components: new Map(), events: new Map(),
@@ -102,9 +89,7 @@ test('联机输入文字单行居中且两侧留白，底色与 EditBox 的 Spri
       getComponent(Type) { return this.components.get(Type); },
       on(event, listener) { this.events.set(event, listener); },
       setPosition(x, y) { this.position = { x, y }; },
-      set active(enabled) {
-        if (enabled && this.components.has(EditBox)) this.addComponent(Sprite);
-      },
+      active: true,
     };
     node.addComponent(UITransform).setContentSize(width, height);
     parent.children.push(node);
@@ -114,42 +99,38 @@ test('联机输入文字单行居中且两侧留白，底色与 EditBox 的 Spri
   const parent = view.node(fixture, 'SafeContent', 720, 1280, 0);
   view.root = view.node(parent, 'ModeMenu', 720, 1280, 0);
 
-  for (const [name, length, flag] of [
-    ['ServerAddress', 300, EditBox.InputFlag.DEFAULT],
-    ['AccessKey', 128, EditBox.InputFlag.PASSWORD],
-  ]) {
-    const edit = view.edit(name, 0, '请输入', length, flag);
-    const field = edit.node.parent;
-    assert.deepEqual(field.children.map(child => child.name), ['Background', 'Input']);
-    assert.ok(field.children[0].components.has(Graphics));
-    assert.ok(edit.node.components.has(Sprite));
-    assert.ok(!edit.node.components.has(Graphics));
-    assert.ok(edit.node.getComponent(UITransform).width < field.getComponent(UITransform).width);
-    assert.equal(edit.textLabel.node, edit.node.children[0]);
-    assert.equal(edit.placeholderLabel.node, edit.node.children[1]);
-    for (const label of [edit.textLabel, edit.placeholderLabel]) {
-      assert.deepEqual(label.node.getComponent(UITransform).anchorPoint, { x: 0, y: 1 });
-      assert.equal(label.verticalAlign, Label.VerticalAlign.CENTER);
-      assert.equal(label.horizontalAlign, Label.HorizontalAlign.LEFT);
-      assert.equal(label.overflow, Label.Overflow.CLAMP);
-    }
-    field.events.get('touch-end')();
-    assert.equal(edit.focused, true);
-    assert.equal(edit.inputMode, EditBox.InputMode.SINGLE_LINE);
-    assert.equal(edit.inputFlag, flag);
-    assert.equal(edit.maxLength, length);
-  }
-  view.rows.length = 0;
-  view.root.children.length = 0;
-  view.showRemote({ create() {}, join() {}, back() {} });
-  const address = view.root.children.find(node => node.name === 'ServerAddress').children[1].getComponent(EditBox);
-  address.string = 'wss://football.example.com/football';
-  const previousY = address.node.parent.position.y;
+  const joined = [];
+  view.showRemote(true, { create() {}, join: code => joined.push(code), refresh() {}, back() {} });
+  assert.ok(view.remoteRoomButtons.every(button => !button.rect.node.active));
+  const rooms = Array.from({ length: 16 }, (_, index) => ({ code: `ROOM${String(index).padStart(2, '0')}`, status: 'Waiting' }));
+  rooms[1].status = 'Selecting'; rooms[2].status = 'Playing'; rooms[3].status = 'Finished';
+  view.setRemoteRooms(rooms);
+  const row = index => view.remoteRoomButtons[index].rect.node;
+  const tap = node => { node.events.get('touch-start')?.(); node.events.get('touch-end')(); };
+  assert.match(view.remoteListLabel.string, /16 间房.*1\/4/);
+  assert.match(view.remoteRoomButtons[1].caption.string, /满员/);
+  assert.match(view.remoteRoomButtons[2].caption.string, /比赛中/);
+  assert.match(view.remoteRoomButtons[3].caption.string, /已结束/);
+  for (const index of [1, 2, 3]) tap(row(index));
+  assert.deepEqual(joined, []);
+  row(0).events.get('touch-start')();
+  view.setRemoteRooms(rooms.slice(1));
+  row(0).events.get('touch-end')();
+  assert.deepEqual(joined, []);
+  view.setRemoteRooms(rooms);
+  for (let i = 0; i < 3; i++) tap(view.remoteNextPage.rect.node);
+  assert.match(view.remoteListLabel.string, /4\/4/);
+  tap(row(3));
+  assert.deepEqual(joined, ['ROOM15']);
+  view.setRemoteRooms(rooms.slice(4, 5));
+  assert.equal(view.remoteListLabel.string, '共 1 间房');
+  assert.equal(view.remoteNextPage.rect.node.active, false);
+  assert.equal(row(1).active, false);
+  const previousY = row(0).position.y;
   parent.getComponent(UITransform).setContentSize(940, 1120);
   view.resize();
-  assert.equal(address.string, 'wss://football.example.com/football');
-  assert.equal(address.node.getComponent(UITransform).width, 704);
-  assert.ok(address.node.parent.position.y < previousY);
+  assert.equal(row(0).getComponent(UITransform).width, 740);
+  assert.ok(row(0).position.y < previousY);
   for (const row of view.rows) {
     assert.ok(Math.abs(row.rect.node.position.y) + row.rect.height / 2 < 560);
   }
@@ -553,18 +534,47 @@ test('联机客端只提交本方命令、不本地模拟，房间等待选人�
   assert.ok(Math.abs(ticks - 0.3) < 1e-9);
   boot.hide(); assert.equal(interrupts, 1);
 });
-test('远程菜单空加入码不能创建房间，连接口令校验可见，蓝方身份取自服务分配', () => {
-  const messages = [], requests = [];
+test('远程大厅用预设地址自动浏览并从列表加入，抢先满房后恢复列表', async t => {
+  const adapter = load('assets/scripts/adapters/network/LanSocket.ts');
+  const original = adapter.remoteServerEndpoint;
+  adapter.remoteServerEndpoint = 'wss://example.com/football';
+  const node = LanMenuView.prototype.node, showRemote = LanMenuView.prototype.showRemote;
+  let menu;
+  LanMenuView.prototype.node = () => ({ valid: true, destroy() { this.valid = false; } });
+  LanMenuView.prototype.showRemote = function (configured, actions) {
+    assert.equal(configured, true);
+    menu = this; this.actions = actions;
+    this.setRemoteRooms = rooms => { this.listed = rooms; };
+    this.setBusy = (_message, cancel) => { this.cancel = cancel; };
+    this.restore = message => { this.message = message; };
+  };
   const controller = new LanController(undefined, config, catalog, { seed: 1, randomState: 1, values: {} }, {});
-  controller.menu = { setMessage: message => messages.push(message) };
-  controller.joinRoom = (address, remote) => requests.push({ address, remote });
-  controller.requestRemote('wss://example.com', 'test-key-12345678', 'Join', '');
-  assert.equal(requests.length, 0); assert.match(messages.at(-1), /房间码/);
-  controller.requestRemote('wss://example.com', 'short', 'Create', '');
-  assert.equal(requests.length, 0); assert.match(messages.at(-1), /口令/);
-  controller.requestRemote('wss://example.com', 'test-key-12345678', 'Create', '');
-  assert.equal(requests[0].remote.action, 'Create');
-  controller.client = { side: 'blue' }; assert.equal(controller.side, 'blue');
+  t.after(() => {
+    controller.dispose(); adapter.remoteServerEndpoint = original;
+    LanMenuView.prototype.node = node; LanMenuView.prototype.showRemote = showRemote;
+  });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const deliver = (socket, payload) => socket.onmessage({ data: JSON.stringify(payload) });
+  controller.openRemote();
+  const browsing = MenuSocket.latest;
+  browsing.open(); await flush();
+  assert.equal(browsing.address, adapter.remoteServerEndpoint);
+  assert.equal(browsing.sent.action, 'List');
+  deliver(browsing, { type: 'RemoteRoomList', rooms: [{ code: 'ABC123', status: 'Waiting' }] });
+  await flush(); assert.equal(browsing.readyState, 3);
+  menu.actions.join(menu.listed[0].code);
+  const joining = MenuSocket.latest;
+  joining.open(); await flush();
+  assert.equal(joining.sent.action, 'Join');
+  assert.equal(joining.sent.roomCode, 'ABC123');
+  assert.equal(Object.hasOwn(joining.sent, 'accessKey'), false);
+  deliver(joining, { type: 'Ended', reason: '房间已满或已关闭' });
+  assert.match(menu.message, /已满/);
+  const retry = MenuSocket.latest;
+  retry.open(); await flush();
+  assert.equal(retry.sent.action, 'List');
+  deliver(retry, { type: 'RemoteRoomList', rooms: [] });
+  await flush(); assert.equal(menu.listed.length, 0);
 });
 test('附近地址和远程握手失败后保留当前表单，取消连接后忽略迟到的成功事件', async () => {
   const conditions = { seed: 1, randomState: 1, values: {} };
@@ -578,13 +588,13 @@ test('附近地址和远程握手失败后保留当前表单，取消连接后�
   assert.match(menu.message, /房主的 IPv4/);
   assert.equal(controller.menu, menu);
 
-  const remote = { action: 'Join', accessKey: 'test-key-12345678', roomCode: 'ABC123' };
+  const remote = { action: 'Join', roomCode: 'ABC123' };
   const first = controller.joinRoom('wss://example.com', remote);
   const firstSocket = MenuSocket.latest;
   firstSocket.open(); await first;
   assert.equal(firstSocket.sent.roomCode, remote.roomCode);
-  firstSocket.onmessage({ data: JSON.stringify({ type: 'Ended', reason: '连接口令错误' }) });
-  assert.equal(menu.message, '连接口令错误');
+  firstSocket.onmessage({ data: JSON.stringify({ type: 'Ended', reason: '房间已不存在' }) });
+  assert.equal(menu.message, '房间已不存在');
   assert.equal(controller.menu, menu);
   assert.equal(controller.isNetwork, false);
 

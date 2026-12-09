@@ -136,7 +136,7 @@ test('远程地址要求 wss，支持域名、IPv6 及代理路径', async () =>
         'wss://host:0', 'wss://host:65536', 'wss://[1::2::3]', 'wss://[1234]', 'wss://999.1.1.1', 'wss://bad..host'])
         assert.throws(() => a.remoteAddress(invalid));
     for (const plaintext of ['ws://example.com/football', 'ws://127.0.0.1:8766/football', 'WS://[::1]'])
-        assert.throws(() => a.connectRemote(plaintext), /加密的 wss/);
+        assert.throws(() => a.connectRemote(plaintext), /wss:\/\//);
     assert.equal(socket, undefined);
     const attempt = a.connectRemote('wss://example.com/proxy/game'); socket.onopen(); const peer = await attempt.result;
     assert.equal(socket.url, 'wss://example.com/proxy/game');
