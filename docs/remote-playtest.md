@@ -9,10 +9,23 @@
 
 玩家无需输入服务器地址、连接口令或房间码。远程协议为 v4，两台手机和电脑需使用同一份游戏配置的新版本。
 
+## 当前固定入口
+
+当前源码预设 `wss://deed-coasting-overstuff.ngrok-free.dev/football`，使用 ngrok 免费档分配给账号的固定域名。采用此配置重新构建的 APK 可沿用该地址。电脑服务和 ngrok 转发都要在线。 [免费档说明](https://ngrok.com/docs/pricing-limits/free-plan-limits)
+
+在配置过转发的 Windows 电脑上，先从项目根目录启动电脑服务，再开另一个 PowerShell 窗口运行下方命令。首行只清除这个窗口继承的代理变量，使用免费档所需的直连方式。ngrok 凭据保存在当前 Windows 用户的配置目录。
+
+```powershell
+'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY' | ForEach-Object { [Environment]::SetEnvironmentVariable($_, $null, 'Process') }
+& .\build\remote-service\ngrok\ngrok.exe http http://127.0.0.1:8766 --config "$env:LOCALAPPDATA\ngrok\football-bounce.yml" --inspect=false
+```
+
+通过 [公网健康检查](https://deed-coasting-overstuff.ngrok-free.dev/healthz) 可确认转发和电脑服务在线。浏览器首次打开可能显示 ngrok 提示页。游戏使用 WebSocket，连接时无需通过该页面。 [ngrok 浏览器提示说明](https://ngrok.com/docs/faq/browser-warning)
+
 ## 首次部署
 
 1. 准备一个两台手机都可访问、有可信 TLS 证书的固定 `wss://` 入口，例如 `wss://play.example.com/football`。可用已有的反向代理或穿透入口，将 `/football` 的 WebSocket 升级转发到电脑的 `127.0.0.1:8766`。
-2. 打包前，在 [`LanSocket.ts`](../assets/scripts/adapters/network/LanSocket.ts) 中为 `remoteServerEndpoint` 填入实际入口，再用 Creator 3.8.8 构建 APK。仓库默认留空，由部署者填入自己的入口。固定域名和路径不变时，电脑重启或在入口后调整转发都可沿用同一安装包。
+2. 打包前，确认 [`LanSocket.ts`](../assets/scripts/adapters/network/LanSocket.ts) 中的 `remoteServerEndpoint` 指向目标入口，再用 Creator 3.8.8 构建 APK。固定域名和路径不变时，电脑重启或在入口后调整转发都可沿用同一安装包。
 3. 电脑准备 Node.js 22 或以上及 npm，在项目根目录安装服务依赖。以后用第二行启动，窗口保持运行，按 Ctrl+C 停止。
 
 ```powershell

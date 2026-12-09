@@ -2,8 +2,8 @@ import type { LanPeer } from '../../application/LanTransport';
 import { decodeLan, lanSettings } from '../../core/LanProtocol';
 import { parseRemoteRoomList, remoteSettings, type RemoteHello, type RemoteRoomSummary } from '../../core/RemoteProtocol';
 
-// 打包前填写自己的稳定公网 WSS 入口。此值随 APK 分发，只存放地址。
-export const remoteServerEndpoint: string = '';
+// 此公网 WSS 入口随 APK 分发，电脑上的转发凭据单独保管。
+export const remoteServerEndpoint: string = 'wss://deed-coasting-overstuff.ngrok-free.dev/football';
 
 interface NativeConnection {
     readonly readyState: number;
