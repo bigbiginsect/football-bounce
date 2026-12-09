@@ -423,7 +423,7 @@ test('信息卡综合分仍只读派生自原五项评分', () => {
   assert.equal(info.overall({ weight: 95, power: 77, precision: 78, mentality: 95, curve: 72 }), 83);
 });
 function setup() {
-  const boot = new Boot(); boot.config = config; boot.gesture = new LaunchGesture(config);
+  const boot = new Boot(); boot.config = config; boot.gesture = new LaunchGesture(config, boot.curveGuide);
   const physics = { restore(state) { this.state = state; }, launch() {}, step() {}, stop() {},
     sample() { return { players: this.state.players, ball: this.state.ball, goal: null }; } };
   boot.match = new LocalMatch(createPrototypeState('input-regression', config, 'normal'), physics, config);
@@ -454,16 +454,19 @@ test('停止后的首次按下立即开始下一次拖动，无需额外帧或�
   assert.equal(boot.match.getAcceptedCommands().length, 2);
   assert.equal(boot.match.getSnapshot().phase, 'Simulating');
 });
-test('Boot 将第二指从瞄准线近末端的横拖交给弧线，只有第一指松手发射', () => {
-  const { boot, event } = setup();
-  boot.beginTouch(event()); boot.moveTouch(event(0, -4));
-  boot.beginTouch(event(0, -0.65, 2));
-  boot.moveTouch(event(0.15, -0.65, 2)); boot.endTouch(event(0.15, -0.65, 2));
-  assert.equal(boot.match.getAcceptedCommands().length, 0);
-  assert.ok(boot.gesture.preview().aim.curve < 0);
-  boot.endTouch(event(0, -4)); boot.endTouch(event(0, -4));
-  assert.equal(boot.match.getAcceptedCommands().length, 1);
-  assert.ok(boot.match.getSnapshot().curveFlight.bend < 0);
+test('Boot 从瞄准线近中远端接手二指，出线前也可按住，只有第一指松手发射', () => {
+  for (const fraction of [0.05, 0.5, 0.97]) {
+    const { boot, event } = setup();
+    const catchY = -2.5 + config.aimLength * fraction;
+    boot.beginTouch(event()); boot.beginTouch(event(0, catchY, 2));
+    boot.moveTouch(event(0, -4));
+    boot.moveTouch(event(0.15, catchY, 2)); boot.endTouch(event(0.15, catchY, 2));
+    assert.equal(boot.match.getAcceptedCommands().length, 0);
+    assert.ok(boot.gesture.preview().aim.curve < 0);
+    boot.endTouch(event(0, -4)); boot.endTouch(event(0, -4));
+    assert.equal(boot.match.getAcceptedCommands().length, 1);
+    assert.ok(boot.match.getSnapshot().curveFlight.bend < 0);
+  }
 });
 test('弧线逐帧跟随第二指，静止球员、球和力度盘不随着弯度重新生成网格', () => {
   const { screen, state, aimStrokes } = viewFixture();

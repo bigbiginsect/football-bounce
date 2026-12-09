@@ -7,7 +7,7 @@ import { aimGuide, LaunchGesture } from '../core/LaunchGesture';
 import { CocosPhysics } from '../adapters/physics/CocosPhysics';
 import { PrototypeView } from './PrototypeView';
 import { createPlayerConditions, parsePlayerCatalog, PlayerCatalog } from '../core/PlayerCatalog';
-import type { ConditionSession, GameState } from '../core/GameState';
+import type { ConditionSession, GameState, Vector2Data } from '../core/GameState';
 import type { SimulationStatus } from '../core/LanProtocol';
 import { LanController } from './LanController';
 import { LineupEditor, LineupEdit } from '../application/LineupEditor';
@@ -131,7 +131,7 @@ export class Boot extends Component {
         this.audioClips = new Map(sounds);
         const audioNode = new Node('MatchAudio'); audioNode.layer = this.node.layer; this.node.addChild(audioNode);
         this.audioSource = audioNode.addComponent(AudioSource); this.audioSource.volume = 0.8;
-        this.gesture = new LaunchGesture(this.config);
+        this.gesture = new LaunchGesture(this.config, this.curveGuide);
         this.lan = new LanController(this.content!.node, this.config, this.catalog, this.conditions, {
             local: () => this.openLineup(),
             choose: (side, conditions) => {
@@ -191,6 +191,12 @@ export class Boot extends Component {
         this.screen.setPlayers(state);
     }
     private getState(): GameState | undefined { return this.match?.getSnapshot() ?? this.remoteState; }
+    private readonly curveGuide = (playerId: string, direction: Vector2Data) => {
+        const state = this.getState();
+        if (state?.phase !== 'Aiming') return undefined;
+        const player = state.players.find(candidate => candidate.instanceId === playerId);
+        return player && player.ownerId === state.activeOperatorId ? aimGuide(player, state, direction, this.config) : undefined;
+    };
     private getStatus(): SimulationStatus | undefined { return this.match?.getSimulationStatus() ?? this.remoteStatus; }
     private openLineup(side?: 'blue' | 'red', conditions = this.conditions): void {
         this.gesture?.cancel(); this.physics?.dispose(); this.physics = undefined;
@@ -253,9 +259,7 @@ export class Boot extends Component {
         const current = this.gesture?.preview();
         if (current) {
             const aiming = state.players.find(player => player.instanceId === current.playerId);
-            if (current.aim && aiming?.ownerId === state.activeOperatorId) {
-                this.gesture?.beginCurve(id, point, aimGuide(aiming, state, current.aim.direction, this.config));
-            }
+            if (aiming?.ownerId === state.activeOperatorId) this.gesture?.beginCurve(id, point);
             return;
         }
         const player = state.players.find(p => p.ownerId === state.activeOperatorId

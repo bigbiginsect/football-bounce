@@ -93,6 +93,12 @@ test('70 到 100 分每十分增加至少 0.15 米的满力度盘半径', () => 
     playerGameplayValues(base, { ...config, powerCircleMaxRadius: 0.9, powerCircleScalePerPoint: 0.006 }).maxImpulse);
 });
 
+test('70 到 100 分精度每十分拉开约 0.30 米的基础瞄准线', () => {
+  const base = { ...catalog.players[0], skill: undefined };
+  const lengths = [70, 80, 90, 100].map(precision => playerGameplayValues({ ...base, precision }, config).aimLength);
+  assert.deepEqual(lengths.map(length => Number(length.toFixed(2))), [2.6, 2.9, 3.2, 3.5]);
+});
+
 test('重量决定碰撞动量但不抵消同力量球员的起步速度', () => {
   const light = playerGameplayValues(getPlayerTemplate(catalog, 'neymar'), config);
   const heavy = playerGameplayValues(getPlayerTemplate(catalog, 'ruben-dias'), config);

@@ -5,7 +5,7 @@ import { defaultLineups, validateLineups } from './Lineup';
 
 /** 阶段 1 物理基线与阶段 2 标准模式参数。修改后停止并重新运行预览，同时更新 version。 */
 export const prototypeConfig = {
-    version: 'stage3-007',
+    version: 'stage3-008',
     fieldWidth: 6.8, fieldHeight: 10.5, wallThickness: 0.25,
     goalWidth: 2.4, goalDepth: 0.6,
     playerRadius: 0.30, ballRadius: 0.15,
@@ -18,12 +18,12 @@ export const prototypeConfig = {
     maxImpulse: 25, maxSpeed: 16.5,
     weightMassFactorPer50: 3.2,
     powerSpeedScalePerPoint: 0.006,
-    precisionAimScalePerPoint: 0.006,
+    precisionAimScalePerPoint: 0.015,
     powerCircleScalePerPoint: 0.012,
     dragDeadZone: 0.08, fullPowerDrag: 1.5, aimLength: 2,
     aimDashLength: 0.12, aimDashGap: 0.08,
     powerCircleMaxRadius: 1.32, powerCircleOpacity: 0.22,
-    aimCurveMaxBend: 0.48, aimCurveTouchRadius: 0.24,
+    aimCurveMaxBend: 0.48, aimCurveTouchRadius: 0.48,
     wallReleaseGap: 0.04, wallContactTolerance: 0.015,
     fixedStep: 1 / 60, maxSubSteps: 5,
     stopSpeed: 0.02, quietSeconds: 0.3, maxSimulationSeconds: 15,
