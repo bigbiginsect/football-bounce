@@ -21,8 +21,8 @@ android {
         applicationId APPLICATION_ID
         minSdkVersion PROP_MIN_SDK_VERSION
         targetSdkVersion PROP_TARGET_SDK_VERSION
-        versionCode 13
-        versionName "1.5.6"
+        versionCode 16
+        versionName "1.5.8"
 
         externalNativeBuild {
             cmake {

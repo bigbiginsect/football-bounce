@@ -1,4 +1,4 @@
-import { Node, UITransform, Graphics, Color, Label, Vec3, isValid, Camera,
+import { Node, UITransform, UIOpacity, Graphics, Color, Label, Vec3, isValid, Camera,
     Mask, Sprite, SpriteFrame } from 'cc';
 import type { GameState, Vector2Data } from '../core/GameState';
 import type { PrototypeConfig } from '../core/PrototypeConfig';
@@ -6,13 +6,17 @@ import { aimGuide, aimOffset, type LaunchGesture } from '../core/LaunchGesture';
 import type { PlayerCatalog } from '../core/PlayerCatalog';
 import { getPlayerTemplate, matchPlayerTemplate, playerGameplayValues } from '../core/PlayerCatalog';
 import type { MatchOverlay, MatchSide } from './MatchFeedback';
-import { matchClock, sideLabel } from './MatchFeedback';
+import { goalCelebrationSeconds, matchClock, sideLabel } from './MatchFeedback';
 import { avatarName, drawConditionBadge } from './PlayerInfoView';
 import { BallSurface } from './BallSurface';
 
 const pixelsPerMeter = 80;
-const hudBottom = 476;
-const goalMargin = 8;
+const goalMargin = 6;
+const panelGap = 8;
+const buttonHeight = 62;
+const endSpaceMin = buttonHeight + 2 * (panelGap - 1);
+const blueInk = new Color(27, 74, 117);
+const redInk = new Color(143, 43, 65);
 
 function samePoint(a: Vector2Data, b: Vector2Data): boolean { return a.x === b.x && a.y === b.y; }
 
@@ -20,9 +24,12 @@ function samePoint(a: Vector2Data, b: Vector2Data): boolean { return a.x === b.x
 export class PrototypeView {
     readonly root: Node;
     private readonly field: UITransform;
+    private readonly surround: Graphics;
     private readonly header: Node;
     private readonly footer: Node;
-    private readonly hud: Node;
+    private readonly scorePanel: Node;
+    private readonly turnPanel: Node;
+    private readonly infoPanel: Node;
     private readonly modeButton?: Node;
     private readonly bodies: Graphics;
     private readonly ball: Graphics;
@@ -33,12 +40,19 @@ export class PrototypeView {
     private readonly aim: Graphics;
     private readonly status: Label;
     private readonly info: Label;
-    private readonly score: Label;
+    private readonly blueScore: Label;
+    private readonly redScore: Label;
     private readonly clock: Label;
+    private readonly turnClock: Label;
     private readonly activeRestartButton: Node;
     private readonly eventPanel: Node;
     private readonly eventTitle: Label;
     private readonly eventDetail: Label;
+    private readonly goalCelebration: Node;
+    private readonly goalCard: UIOpacity;
+    private readonly goalConfetti: UIOpacity;
+    private readonly goalTitle: Label;
+    private readonly goalScore: Label;
     private readonly resultPanel: Node;
     private readonly resultTitle: Label;
     private readonly resultScore: Label;
@@ -50,17 +64,26 @@ export class PrototypeView {
     constructor(parent: Node, private readonly camera: Camera, private readonly config: PrototypeConfig, restart: () => void,
         editLineups: () => void,
         private readonly catalog?: PlayerCatalog, private readonly portraitFrames?: ReadonlyMap<string, SpriteFrame>,
-        private readonly networkExit?: () => void, modeMenu?: () => void) {
+        networkExit?: () => void, modeMenu?: () => void) {
         this.root = this.node(parent, 'Match', 720, 1280);
-        this.header = this.node(this.root, 'MatchHeader', 680, 0);
-        this.label(this.header, networkExit ? '足球弹弹乐 · 联机对战' : '足球弹弹乐 · 本地双人', 608, 28, 34);
-        this.label(this.header, '拖动当前行动方球员，向相反方向发射', 578, 18, 24);
-        const hudHeight = 88;
-        this.hud = this.panel(this.header, 'MatchHud', 640, hudHeight, 0, hudBottom + hudHeight / 2,
-            new Color(15, 31, 45, 225), 20);
-        this.score = this.label(this.hud, '', 27, 26, 30);
-        this.clock = this.label(this.hud, '', -2, 20, 26);
-        this.status = this.label(this.hud, '', -29, 19, 24);
+        this.surround = this.node(this.root, 'PitchSurround', 0, 0).addComponent(Graphics);
+        this.header = this.node(this.root, 'MatchHeader', 0, 0);
+        const panelColor = new Color(15, 31, 45, 245);
+        this.scorePanel = this.panel(this.header, 'MatchScore', 210, buttonHeight, 0, 0,
+            new Color(255, 243, 208), 12);
+        this.turnPanel = this.panel(this.header, 'MatchTurn', 210, buttonHeight, 0, 0, panelColor, 12);
+        const blueBadge = this.panel(this.scorePanel, 'BlueScore', 86, 32, -51, 10, new Color(163, 217, 255), 12);
+        const redBadge = this.panel(this.scorePanel, 'RedScore', 86, 32, 51, 10, new Color(255, 181, 191), 12);
+        this.blueScore = this.label(blueBadge, '', 0, 23, 28);
+        this.blueScore.color = blueInk; this.blueScore.isBold = true;
+        this.redScore = this.label(redBadge, '', 0, 23, 28);
+        this.redScore.color = redInk; this.redScore.isBold = true;
+        const divider = this.label(this.scorePanel, ':', 10, 22);
+        divider.color = new Color(121, 90, 52); divider.isBold = true;
+        this.clock = this.label(this.scorePanel, '', -17, 18, 24);
+        this.clock.color = new Color(84, 67, 57);
+        this.turnClock = this.label(this.turnPanel, '', 17, 20, 24);
+        this.status = this.label(this.turnPanel, '', -11, 17, 38, true);
         const field = this.node(this.root, 'Field', config.fieldWidth * pixelsPerMeter, config.fieldHeight * pixelsPerMeter);
         this.field = field.getComponent(UITransform)!;
         const g = field.addComponent(Graphics);
@@ -72,9 +95,11 @@ export class PrototypeView {
         const goalDepth = config.goalDepth * pixelsPerMeter;
         g.rect(-goalWidth / 2, h / 2, goalWidth, goalDepth);
         g.rect(-goalWidth / 2, -h / 2 - goalDepth, goalWidth, goalDepth);
-        g.moveTo(-w / 2, -h / 2); g.lineTo(-w / 2, h / 2); g.lineTo(-goalWidth / 2, h / 2);
-        g.moveTo(goalWidth / 2, h / 2); g.lineTo(w / 2, h / 2); g.lineTo(w / 2, -h / 2);
-        g.lineTo(goalWidth / 2, -h / 2); g.moveTo(-goalWidth / 2, -h / 2); g.lineTo(-w / 2, -h / 2);
+        // 边线内移半个描边宽度，草皮贴边时仍能看到完整的线。
+        const sideLine = w / 2 - g.lineWidth / 2;
+        g.moveTo(-sideLine, -h / 2); g.lineTo(-sideLine, h / 2); g.lineTo(-goalWidth / 2, h / 2);
+        g.moveTo(goalWidth / 2, h / 2); g.lineTo(sideLine, h / 2); g.lineTo(sideLine, -h / 2);
+        g.lineTo(goalWidth / 2, -h / 2); g.moveTo(-goalWidth / 2, -h / 2); g.lineTo(-sideLine, -h / 2);
         g.moveTo(-w / 2, 0); g.lineTo(w / 2, 0); g.stroke();
         g.circle(0, 0, 72); g.stroke();
         g.rect(-120, -h / 2, 240, 115); g.rect(-120, h / 2 - 115, 240, 115); g.stroke();
@@ -83,17 +108,32 @@ export class PrototypeView {
         this.ball = this.node(field, 'Ball', w, h).addComponent(Graphics);
         this.portraitLayer = this.node(field, 'Portraits', w, h);
         this.aim = this.node(field, 'Aim', w, h).addComponent(Graphics);
-        this.footer = this.node(this.root, 'MatchFooter', 680, 0);
-        const infoHeight = 48;
-        this.info = this.label(this.footer, '', -hudBottom - infoHeight / 2, 19, infoHeight, true);
-        this.activeRestartButton = this.button(this.footer, networkExit ? '退出房间' : '重新开始', 0, -560, networkExit ?? restart, 250);
-        if (modeMenu) this.modeButton = this.button(this.footer, '切换模式', 255, -560, modeMenu, 170);
+        this.footer = this.node(this.root, 'MatchFooter', 0, 0);
+        this.infoPanel = this.panel(this.footer, 'MatchInfo', 210, buttonHeight, 0, 0, panelColor, 12);
+        this.info = this.label(this.infoPanel, '', 0, 17, 56, true);
+        this.activeRestartButton = this.button(this.footer, networkExit ? '退出房间' : '重新开始', 0, 0, networkExit ?? restart, 210);
+        if (modeMenu) this.modeButton = this.button(this.footer, '切换模式', 0, 0, modeMenu, 100);
 
         this.eventPanel = this.panel(this.root, 'EventFeedback', 520, 174, 0, 20,
             new Color(18, 30, 39, 238), 22);
         this.eventTitle = this.label(this.eventPanel, '', 28, 40);
+        this.eventTitle.color = new Color(255, 157, 91);
         this.eventDetail = this.label(this.eventPanel, '', -30, 25, 60, true);
         this.eventPanel.active = false;
+
+        this.goalCelebration = this.node(this.root, 'GoalCelebration', 636, 320);
+        const confetti = this.node(this.goalCelebration, 'Confetti', 636, 320);
+        this.goalConfetti = confetti.addComponent(UIOpacity);
+        this.drawGoalConfetti(this.node(confetti, 'Pieces', 636, 320).addComponent(Graphics));
+        const card = this.node(this.goalCelebration, 'GoalCard', 492, 192);
+        this.goalCard = card.addComponent(UIOpacity);
+        this.drawGoalCard(this.node(card, 'CardFace', 492, 192).addComponent(Graphics));
+        this.goalTitle = this.label(card, '', 28, 65, 78);
+        this.goalTitle.isBold = true;
+        const goalBadge = this.panel(card, 'GoalScore', 246, 54, 0, -44, new Color(26, 53, 69), 22);
+        this.goalScore = this.label(goalBadge, '', 0, 30, 42);
+        this.goalScore.isBold = true;
+        this.goalCelebration.active = false;
 
         this.resultPanel = this.panel(this.root, 'MatchResult', 590, 370, 0, 12,
             new Color(10, 23, 34, 248), 26);
@@ -103,34 +143,105 @@ export class PrototypeView {
         this.button(this.resultPanel, '再来一局', -137, -112, restart, 240);
         this.button(this.resultPanel, networkExit ? '退出房间' : '调整阵容', 137, -112, networkExit ?? editLineups, 240);
         this.resultPanel.active = false;
-        this.label(this.footer, `${config.version} · 标准模式 3 分钟 · 每队 5 人`, -613, 17);
         const { width, height } = parent.getComponent(UITransform)!;
         this.resize(width, height);
     }
     resize(width: number, height: number): void {
-        const extra = (height - 1280) / 2;
         this.root.getComponent(UITransform)!.setContentSize(width, height);
-        this.header.setPosition(0, extra);
-        this.footer.setPosition(0, -extra);
-        this.modeButton?.setPosition(Math.min(width, 820) / 2 - 105, -560);
-        const textWidth = Math.min(width - 40, 820);
-        this.resizeTextRow(this.header, textWidth);
-        this.resizeTextRow(this.footer, textWidth);
-        this.resizeTextRow(this.hud, Math.min(width - 80, 760));
-        this.drawPanel(this.hud, 20);
-        const goalEdge = (this.config.fieldHeight / 2 + this.config.goalDepth) * pixelsPerMeter;
-        // 两侧留出瞄准空间，上下留出门框与文字之间的间隔。
-        const scale = Math.min((width - 80) / this.field.width, (hudBottom + extra - goalMargin) / goalEdge);
+        const goalDepth = this.config.goalDepth * pixelsPerMeter;
+        const goalWidth = this.config.goalWidth * pixelsPerMeter;
+        // 普通竖屏按宽度缩放。短屏至少留出完整球门和一行控件所需的高度。
+        const scale = Math.min(width / this.field.width,
+            (height - 2 * goalMargin) / (this.field.height + 2 * goalDepth),
+            (height - 2 * endSpaceMin) / this.field.height);
         this.field.node.setScale(scale, scale, 1);
+        const fieldEdge = this.field.height * scale / 2;
+        const endCenter = (height / 2 + fieldEdge) / 2;
+        const wingWidth = Math.min(320, (width - goalWidth * scale) / 2 - 2 * panelGap);
+        const wingX = width / 2 - panelGap - wingWidth / 2;
+        this.header.setPosition(0, endCenter);
+        this.footer.setPosition(0, -endCenter);
+        this.layoutPanel(this.scorePanel, -wingX, wingWidth);
+        const scoreBadgeWidth = (wingWidth - 42) / 2;
+        const scoreBadgeX = (scoreBadgeWidth + 26) / 2;
+        this.layoutPanel(this.blueScore.node.parent!, -scoreBadgeX, scoreBadgeWidth, 10);
+        this.layoutPanel(this.redScore.node.parent!, scoreBadgeX, scoreBadgeWidth, 10);
+        this.layoutPanel(this.turnPanel, wingX, wingWidth);
+        this.layoutPanel(this.infoPanel, wingX, wingWidth);
+        const actionWidth = this.modeButton ? (wingWidth - panelGap) / 2 : wingWidth;
+        const actionOffset = this.modeButton ? (actionWidth + panelGap) / 2 : 0;
+        this.layoutPanel(this.activeRestartButton, -wingX - actionOffset, actionWidth);
+        if (this.modeButton) this.layoutPanel(this.modeButton, -wingX + actionOffset, actionWidth);
+        this.drawSurround(width, height, fieldEdge);
     }
-    private resizeTextRow(row: Node, width: number): void {
+    private drawSurround(width: number, height: number, fieldEdge: number): void {
+        const graphics = this.surround;
+        graphics.clear();
+        graphics.fillColor = new Color(12, 27, 37);
+        graphics.rect(-width / 2, -height / 2, width, height); graphics.fill();
+        graphics.fillColor = new Color(20, 49, 55);
+        graphics.rect(-width / 2, fieldEdge, width, 5);
+        graphics.rect(-width / 2, -fieldEdge - 5, width, 5);
+        graphics.fill();
+    }
+    private layoutPanel(row: Node, x: number, width: number, y = 0): void {
+        row.setPosition(x, y);
         const rect = row.getComponent(UITransform)!;
         rect.setContentSize(width, rect.height);
         for (const child of row.children) {
             if (!child.getComponent(Label)) continue;
             const label = child.getComponent(UITransform)!;
-            label.setContentSize(width - 24, label.height);
+            label.setContentSize(width - 12, label.height);
         }
+        this.drawPanel(row, 12);
+    }
+    private drawGoalCard(graphics: Graphics): void {
+        graphics.fillColor = new Color(9, 30, 38, 180);
+        graphics.roundRect(-246, -103, 492, 192, 36); graphics.fill();
+        graphics.fillColor = new Color(246, 169, 66);
+        graphics.roundRect(-246, -96, 492, 192, 36); graphics.fill();
+        graphics.fillColor = new Color(255, 247, 220);
+        graphics.roundRect(-238, -88, 476, 176, 29); graphics.fill();
+    }
+    private drawGoalConfetti(graphics: Graphics): void {
+        const colors = [new Color(255, 219, 104), new Color(113, 204, 255),
+            new Color(255, 145, 167), new Color(181, 239, 155)];
+        for (let index = 0; index < 20; index++) {
+            const angle = index * Math.PI / 10;
+            const x = Math.cos(angle) * (266 + index % 3 * 18);
+            const y = Math.sin(angle) * (119 + index % 4 * 9);
+            const size = 5 + index % 3 * 3;
+            graphics.fillColor = colors[index % colors.length];
+            if (index % 2 === 0) {
+                graphics.circle(x, y, size * 0.65);
+            } else {
+                graphics.moveTo(x, y + size * 1.4);
+                graphics.lineTo(x + size, y);
+                graphics.lineTo(x, y - size * 1.4);
+                graphics.lineTo(x - size, y);
+                graphics.close();
+            }
+            graphics.fill();
+        }
+    }
+    private renderGoal(goal: Extract<MatchOverlay, { type: 'goal' }> | null, elapsed: number): void {
+        this.goalCelebration.active = goal !== null;
+        if (!goal) return;
+        this.goalTitle.string = goal.title;
+        this.goalTitle.color = goal.scorer === 'blue' ? blueInk : redInk;
+        this.goalScore.string = goal.detail;
+        const entrance = Math.min(1, elapsed / 0.4);
+        const settling = entrance - 1;
+        const bounce = 1 + 2.7 * settling ** 3 + 1.7 * settling ** 2;
+        const exit = Math.max(0, (elapsed - (goalCelebrationSeconds - 0.4)) / 0.4);
+        const scale = (0.64 + 0.36 * bounce) * (1 - 0.08 * exit);
+        this.goalCard.node.setScale(scale, scale, 1);
+        this.goalCard.node.setPosition(0, -26 * (1 - entrance) + 16 * exit);
+        this.goalCard.opacity = Math.round(255 * Math.min(1, elapsed / 0.12) * (1 - exit));
+        const spread = 0.52 + 0.48 * Math.min(1, elapsed / 0.55);
+        this.goalConfetti.node.setScale(spread, spread, 1);
+        const confettiAlpha = Math.min(1, elapsed / 0.18) * Math.min(1, (goalCelebrationSeconds - elapsed) / 0.65);
+        this.goalConfetti.opacity = Math.round(255 * confettiAlpha);
     }
     private drawGrass(g: Graphics, width: number, height: number): void {
         // 横向修剪条纹和细草纹只绘制一次；固定种子避免每次重开时草地外观跳变。
@@ -226,9 +337,7 @@ export class PrototypeView {
         return label;
     }
     private button(parent: Node, text: string, x: number, y: number, action: () => void, width: number): Node {
-        const node = this.node(parent, text, width, 62); node.setPosition(x, y);
-        const g = node.addComponent(Graphics); g.fillColor = new Color(45, 69, 94);
-        g.roundRect(-width / 2, -31, width, 62, 12); g.fill();
+        const node = this.panel(parent, text, width, buttonHeight, x, y, new Color(45, 69, 94), 12);
         this.label(node, text, 0, 22);
         node.on(Node.EventType.TOUCH_END, action);
         return node;
@@ -362,7 +471,7 @@ export class PrototypeView {
         }
     }
     render(state: GameState, gesture: ReturnType<LaunchGesture['preview']>, status: string, info: string,
-        ballAngle = 0, feedback: MatchOverlay | null = null, ballRespotted = false): void {
+        ballAngle = 0, feedback: MatchOverlay | null = null, ballRespotted = false, feedbackElapsed = 0): void {
         this.drawBodies(state);
         this.drawBall(state, ballAngle, ballRespotted);
         this.drawAim(state, gesture);
@@ -370,16 +479,18 @@ export class PrototypeView {
         const turnSeconds = Math.max(0, Math.ceil(state.clock.turnRemainingMs / 1000));
         const warning = state.phase === 'Aiming' && turnSeconds <= 5;
         const finished = state.phase === 'Finished';
-        this.score.string = `蓝  ${state.score.blue ?? 0}  :  ${state.score.red ?? 0}  红`;
-        this.clock.string = `比赛 ${matchClock(state.clock.remainingMs)}`
-            + (state.phase === 'Aiming' ? `　·　回合 ${turnSeconds} 秒` : finished ? '' : '　·　运动中');
-        this.clock.color = warning ? new Color(255, 115, 92) : new Color(210, 226, 231);
+        this.blueScore.string = `蓝 ${state.score.blue ?? 0}`;
+        this.redScore.string = `${state.score.red ?? 0} 红`;
+        this.clock.string = `比赛 ${matchClock(state.clock.remainingMs)}`;
+        this.turnClock.string = state.phase === 'Aiming' ? `回合 ${turnSeconds} 秒` : finished ? '' : '运动中';
+        this.turnClock.color = warning ? new Color(255, 115, 92) : new Color(210, 226, 231);
         this.status.string = status;
         this.status.color = warning ? new Color(255, 164, 80)
             : activeSide === 'blue' ? new Color(115, 196, 255) : new Color(255, 143, 139);
         this.info.string = info;
         this.activeRestartButton.active = !finished;
-        this.resultPanel.active = finished;
+        const goal = feedback?.type === 'goal' ? feedback : null;
+        this.resultPanel.active = finished && !goal;
         if (finished) {
             const winner = state.result?.winnerId as MatchSide | null | undefined;
             this.resultTitle.string = winner === null ? '本场平局' : winner ? `${sideLabel(winner)}获胜` : '比赛结束';
@@ -387,10 +498,10 @@ export class PrototypeView {
                 : winner === 'red' ? new Color(255, 129, 126) : new Color(255, 218, 112);
             this.resultScore.string = `最终比分　蓝 ${state.score.blue ?? 0} : ${state.score.red ?? 0} 红`;
         }
-        this.eventPanel.active = !finished && feedback !== null;
-        if (feedback && !finished) {
+        this.renderGoal(goal, feedbackElapsed);
+        this.eventPanel.active = !finished && feedback !== null && feedback.type !== 'goal';
+        if (this.eventPanel.active && feedback) {
             this.eventTitle.string = feedback.title;
-            this.eventTitle.color = feedback.type === 'goal' ? new Color(255, 219, 91) : new Color(255, 157, 91);
             this.eventDetail.string = feedback.detail;
         }
     }

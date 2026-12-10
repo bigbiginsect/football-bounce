@@ -8,11 +8,11 @@ export type MatchFeedbackEvent =
     | { readonly type: 'finished'; readonly winner: MatchSide | null;
         readonly score: Readonly<Record<MatchSide, number>> };
 
-export interface MatchOverlay {
-    readonly type: 'goal' | 'kickoff-violation' | 'turn-timeout';
-    readonly title: string;
-    readonly detail: string;
-}
+export const goalCelebrationSeconds = 2.8;
+
+export type MatchOverlay = ({ readonly type: 'goal'; readonly scorer: MatchSide }
+    | { readonly type: 'kickoff-violation' | 'turn-timeout' })
+    & { readonly title: string; readonly detail: string };
 
 type ObservedState = {
     readonly matchId: string;
@@ -48,6 +48,7 @@ export function matchClock(milliseconds: number): string {
 export function overlayFor(event: MatchFeedbackEvent): MatchOverlay | null {
     if (event.type === 'goal') return {
         type: 'goal',
+        scorer: event.scorer,
         title: `${sideLabel(event.scorer)}进球！`,
         detail: `蓝 ${event.score.blue}  :  ${event.score.red} 红`,
     };

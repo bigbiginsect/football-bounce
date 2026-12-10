@@ -54,7 +54,7 @@ const { PlayerInfoView } = load('assets/scripts/presentation/PlayerInfoView.ts')
 const { LineupEditor } = load('assets/scripts/application/LineupEditor.ts');
 const { formationPositions } = load('assets/scripts/core/Lineup.ts');
 const { CocosPhysics } = load('assets/scripts/adapters/physics/CocosPhysics.ts');
-const { MatchFeedbackTracker, matchClock, overlayFor } =
+const { goalCelebrationSeconds, MatchFeedbackTracker, matchClock, overlayFor } =
   load('assets/scripts/presentation/MatchFeedback.ts');
 const { LocalMatch } = load('assets/scripts/application/LocalMatch.ts');
 const { LaunchGesture } = load('assets/scripts/core/LaunchGesture.ts');
@@ -609,6 +609,50 @@ test('附近地址和远程握手失败后保留当前表单，取消连接后�
   assert.equal(menu.message, '已取消连接');
   assert.equal(controller.isNetwork, false);
 });
+test('常见竖屏球场等比铺满宽度，短屏保留球门和可点击的控件', t => {
+  cc.Graphics = class {};
+  t.after(() => { delete cc.Graphics; });
+  const graphics = { clear() {}, rect() {}, roundRect() {}, fill() {} };
+  const node = (width = 0, height = 62) => {
+    const rect = { width, height, setContentSize(w, h) { this.width = w; this.height = h; } };
+    return { rect, children: [], getComponent: type => type === cc.Graphics ? graphics : rect,
+      setPosition(x, y) { this.x = x; this.y = y; }, setScale(x, y) { this.scale = [x, y]; } };
+  };
+  const screen = Object.create(PrototypeView.prototype);
+  const field = node(config.fieldWidth * 80, config.fieldHeight * 80);
+  const panels = ['scorePanel', 'turnPanel', 'infoPanel', 'activeRestartButton', 'modeButton'];
+  for (const name of ['root', 'header', 'footer', ...panels]) screen[name] = node();
+  Object.assign(screen, { config, field: { ...field.rect, node: field }, surround: graphics,
+    blueScore: { node: { parent: node() } }, redScore: { node: { parent: node() } } });
+
+  for (const [width, height, fillsWidth] of [[720, 1280, true], [720, 1560, true], [720, 1600, true],
+    [680, 1450, true], [1024, 1280, false], [720, 1280, true]]) {
+    screen.resize(width, height);
+    const [scaleX, scaleY] = field.scale;
+    assert.equal(scaleX, scaleY);
+    const fieldWidth = field.rect.width * scaleX;
+    assert.equal(Math.abs(fieldWidth - width) < 1e-8, fillsWidth);
+    assert.ok(fieldWidth <= width + 1e-8);
+    const fieldEnd = field.rect.height * scaleY / 2;
+    const goalEnd = fieldEnd + config.goalDepth * 80 * scaleY;
+    const goalHalfWidth = config.goalWidth * 80 * scaleX / 2;
+    assert.ok(goalEnd + 6 <= height / 2 + 1e-8);
+    for (const name of panels) {
+      const panel = screen[name];
+      const y = name === 'scorePanel' || name === 'turnPanel' ? screen.header.y : screen.footer.y;
+      assert.ok(Math.abs(y) - panel.rect.height / 2 > fieldEnd);
+      assert.ok(Math.abs(y) + panel.rect.height / 2 < height / 2);
+      assert.ok(Math.abs(panel.x) - panel.rect.width / 2 > goalHalfWidth);
+      assert.ok(Math.abs(panel.x) + panel.rect.width / 2 < width / 2);
+    }
+    assert.ok(screen.activeRestartButton.x + screen.activeRestartButton.rect.width / 2
+      < screen.modeButton.x - screen.modeButton.rect.width / 2);
+    for (const label of [screen.blueScore, screen.redScore]) {
+      const badge = label.node.parent;
+      assert.ok(Math.abs(badge.x) + badge.rect.width / 2 < screen.scorePanel.rect.width / 2);
+    }
+  }
+});
 test('触点转换使用渲染相机，适应视口偏移和不同缩放', () => {
   for (const scale of [0.5, 1, 1.5]) {
     const screen = Object.create(PrototypeView.prototype);
@@ -633,9 +677,12 @@ function viewFixture() {
     moveTo(x, y) { ballPaths.push([x, y]); }, lineTo(x, y) { ballPaths.push([x, y]); },
     fill() { ballFills.push(this.fillColor); }, stroke() {} };
   screen.status = {}; screen.info = {};
-  screen.score = {}; screen.clock = {};
+  screen.blueScore = {}; screen.redScore = {}; screen.clock = {}; screen.turnClock = {};
   screen.activeRestartButton = { active: true };
   screen.eventPanel = { active: false }; screen.eventTitle = {}; screen.eventDetail = {};
+  screen.goalCelebration = { active: false }; screen.goalTitle = {}; screen.goalScore = {};
+  const effect = () => ({ node: { setScale(x) { this.scale = x; }, setPosition(x, y) { this.position = [x, y]; } } });
+  screen.goalCard = effect(); screen.goalConfetti = effect();
   screen.resultPanel = { active: false }; screen.resultTitle = {}; screen.resultScore = {};
   const circles = [];
   screen.powerCircle = { clear() { circles.length = 0; }, circle(x, y, radius) { circles.push({ x, y, radius }); }, fill() {} };
@@ -755,7 +802,7 @@ test('时钟和覆盖反馈文案来自状态变化结果', () => {
   assert.equal(matchClock(59001), '1:00');
   assert.equal(matchClock(-1), '0:00');
   assert.deepEqual(JSON.parse(JSON.stringify(overlayFor({ type: 'goal', scorer: 'red',
-    score: { blue: 2, red: 3 } }))), { type: 'goal', title: '红方进球！', detail: '蓝 2  :  3 红' });
+    score: { blue: 2, red: 3 } }))), { type: 'goal', scorer: 'red', title: '红方进球！', detail: '蓝 2  :  3 红' });
   assert.deepEqual(JSON.parse(JSON.stringify(overlayFor({ type: 'turn-timeout', expiredSide: 'blue',
     activeSide: 'red' }))), { type: 'turn-timeout', title: '蓝方瞄准超时', detail: '轮到红方行动' });
   assert.deepEqual(JSON.parse(JSON.stringify(overlayFor({ type: 'kickoff-violation', violatingSide: 'blue',
@@ -766,19 +813,52 @@ test('最后五秒高亮，事件覆盖层和终局面板按状态互斥显示',
   const { screen, state } = viewFixture();
   const warning = { ...state, clock: { ...state.clock, turnRemainingMs: 5000 } };
   screen.render(warning, null, '蓝方行动 · 仅剩 5 秒', '第 1 回合', 0,
-    { type: 'goal', title: '蓝方进球！', detail: '蓝 1 : 0 红' });
-  assert.equal(screen.clock.color.r, 255);
+    overlayFor({ type: 'kickoff-violation', violatingSide: 'blue', activeSide: 'red' }));
+  assert.equal(screen.turnClock.color.r, 255);
+  assert.equal(screen.turnClock.string, '回合 5 秒');
   assert.equal(screen.eventPanel.active, true);
-  assert.equal(screen.eventTitle.string, '蓝方进球！');
+  assert.equal(screen.eventTitle.string, '开球违例');
+  assert.equal(screen.goalCelebration.active, false);
   const finished = { ...warning, phase: 'Finished', score: { blue: 2, red: 1 },
     result: { winnerId: 'blue', reason: 'TimeExpired' } };
   screen.render(finished, null, '比赛结束', '第 9 回合');
   assert.equal(screen.resultPanel.active, true);
   assert.equal(screen.eventPanel.active, false);
   assert.equal(screen.activeRestartButton.active, false);
-  assert.doesNotMatch(screen.clock.string, /运动中/);
+  assert.equal(screen.turnClock.string, '');
   assert.equal(screen.resultTitle.string, '蓝方获胜');
   assert.match(screen.resultScore.string, /蓝 2 : 1 红/);
+});
+test('终场进球的中央庆祝完整播放，比分即时刷新，结算在淡出后显示', () => {
+  const { screen } = viewFixture();
+  const state = createStandardMatchState('goal-celebration', config, 7, catalog);
+  const boot = new Boot();
+  boot.screen = screen;
+  boot.feedbackTracker.reset(state);
+  boot.remoteState = { ...state, phase: 'Finished', score: { blue: 0, red: 1 },
+    result: { winnerId: 'red', reason: 'TimeExpired' } };
+  boot.remoteStatus = { reason: 'goal', droppedSeconds: 0 };
+  boot.update(0);
+  assert.equal(screen.goalCelebration.active, true);
+  assert.equal(screen.goalTitle.string, '红方进球！');
+  assert.equal(screen.goalScore.string, '蓝 0  :  1 红');
+  assert.equal(screen.redScore.string, '1 红');
+  assert.equal(screen.goalCard.opacity, 0);
+  assert.ok(screen.goalCard.node.scale < 1);
+  assert.equal(screen.resultPanel.active, false);
+  assert.equal(screen.eventPanel.active, false);
+
+  boot.update(0.55);
+  assert.equal(screen.goalCard.opacity, 255);
+  assert.equal(screen.goalCard.node.scale, 1);
+  assert.ok(Math.abs(screen.goalConfetti.node.scale - 1) < 1e-9);
+  boot.update(goalCelebrationSeconds - 0.55 - 0.21);
+  assert.equal(screen.goalCelebration.active, true);
+  assert.ok(screen.goalCard.opacity > 0 && screen.goalCard.opacity < 255);
+  boot.update(0.22);
+  assert.equal(screen.goalCelebration.active, false);
+  assert.equal(screen.resultPanel.active, true);
+  assert.equal(screen.resultTitle.string, '红方获胜');
 });
 test('立体瞄准线由投影、主体和高光组成，无箭头且总长方向正确', () => {
   const { screen, state, aimStrokes } = viewFixture();

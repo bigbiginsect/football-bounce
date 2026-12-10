@@ -13,7 +13,7 @@ import { LanController } from './LanController';
 import { LineupEditor, LineupEdit } from '../application/LineupEditor';
 import type { MatchLineups } from '../core/Lineup';
 import { LineupView } from './LineupView';
-import { MatchFeedbackTracker, MatchOverlay, overlayFor } from './MatchFeedback';
+import { goalCelebrationSeconds, MatchFeedbackTracker, MatchOverlay, overlayFor } from './MatchFeedback';
 
 const { ccclass } = _decorator;
 const designWidth = 720;
@@ -346,9 +346,10 @@ export class Boot extends Component {
         let suppressCollision = false;
         for (const event of events) {
             const overlay = overlayFor(event);
-            if (overlay) {
+            if (overlay && (overlay.type === 'goal' || this.feedbackOverlay?.type !== 'goal')) {
                 this.feedbackOverlay = overlay;
-                this.feedbackSeconds = event.type === 'goal' || event.type === 'kickoff-violation' ? 1.25 : 0.95;
+                this.feedbackSeconds = overlay.type === 'goal' ? goalCelebrationSeconds
+                    : overlay.type === 'kickoff-violation' ? 1.25 : 0.95;
             }
             if (event.type === 'goal') { this.playCue('goal'); suppressCollision = true; }
             else if (event.type === 'kickoff-violation') {
@@ -403,7 +404,8 @@ export class Boot extends Component {
         const notices = restriction && lag ? `${restriction} · ${lag}` : restriction || lag;
         this.screen.render(state, gesture, this.message || networkTitle, notices ? `${turnInfo}\n${notices}` : turnInfo,
             this.physics?.getBallAngle?.() ?? this.remoteBallAngle, this.feedbackOverlay,
-            status.reason === 'goal' || status.reason === 'kickoff-violation' || status.reason === 'invalid');
+            status.reason === 'goal' || status.reason === 'kickoff-violation' || status.reason === 'invalid',
+            this.feedbackOverlay?.type === 'goal' ? goalCelebrationSeconds - this.feedbackSeconds : 0);
     }
     onDestroy(): void {
         if (this.content) view.off('canvas-resize', this.layout, this);
