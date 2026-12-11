@@ -40,6 +40,16 @@ export class LocalMatch {
     }
 
     getSnapshot(): GameState { return copy(this.state); }
+    getProgress() {
+        const { phase, turnNumber, curveFlight, skills } = this.state;
+        return { phase, turnNumber, curved: Boolean(curveFlight), bonusHit: Boolean(skills.bonus?.opponentHit) };
+    }
+
+    getMotionSample() {
+        const { revision, turnNumber, clock, ball, players } = this.state;
+        return { revision, turnNumber, remainingMs: clock.remainingMs, elapsedMs: clock.elapsedMs,
+            bodies: [ball, ...players] as const };
+    }
     getAcceptedCommands(): readonly Command[] { return copy(this.commands); }
     getKeySnapshots(): readonly GameState[] { return copy(this.snapshots); }
     getSimulationStatus() {
@@ -71,9 +81,10 @@ export class LocalMatch {
                 this.state = { ...this.state, revision: this.state.revision + 1,
                     players: this.state.players.map(player => {
                         const body = frame.players.find(p => p.instanceId === player.instanceId)!;
-                        return { ...player, position: copy(body.position), velocity: copy(body.velocity) };
+                        return { ...player, position: { ...body.position }, velocity: { ...body.velocity } };
                     }),
-                    ball: copy(frame.ball), curveFlight: frame.curveEnded ? undefined : this.state.curveFlight };
+                    ball: { position: { ...frame.ball.position }, velocity: { ...frame.ball.velocity } },
+                    curveFlight: frame.curveEnded ? undefined : this.state.curveFlight };
                 this.recordSkillContacts(frame.ballPlayerContacts ?? []);
                 const scorer = frame.goal === 'top' ? 'blue' : frame.goal === 'bottom' ? 'red' : null;
                 // 事件由物理层采集，规则层仍用权威纯数据复核，避免错误事件直接改比分。

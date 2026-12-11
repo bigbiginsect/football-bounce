@@ -476,7 +476,7 @@ test('弧线逐帧跟随第二指，静止球员、球和力度盘不随着弯�
     graphics.clear = () => { count++; clear(); };
     return () => count;
   };
-  const bodies = countClears(screen.bodies), power = countClears(screen.powerCircle), aim = countClears(screen.aim);
+  const power = countClears(screen.powerCircle), aim = countClears(screen.aim);
   const playerId = state.players[0].instanceId;
   const draw = curve => screen.render(structuredClone(state), {
     playerId, aim: { direction: { x: 1, y: 0 }, power: 0.5, curve },
@@ -487,7 +487,7 @@ test('弧线逐帧跟随第二指，静止球员、球和力度盘不随着弯�
   });
   assert.ok(heights.every((height, index) => index === 0 || height > heights[index - 1]));
   draw(0.6);
-  assert.equal(bodies(), 1);
+  assert.equal([...screen.bodyNodes.values()].reduce((total, body) => total + body.clears, 0), state.players.length);
   assert.equal(power(), 1);
   assert.equal(aim(), 4);
   screen.render(state, null, '', '');
@@ -660,6 +660,9 @@ test('触点转换使用渲染相机，适应视口偏移和不同缩放', () =>
     screen.field = { convertToNodeSpaceAR: p => new Vec3(p.x - 360, p.y - 640, 0) };
     const actual = screen.toField({ x: (360 + 1.25 * 80) * scale + 37, y: (640 - 2.5 * 80) * scale + 81 });
     assert.equal(actual.x, 1.25); assert.equal(actual.y, -2.5);
+    screen.flipped = true;
+    const flipped = screen.toField({ x: (360 + 1.25 * 80) * scale + 37, y: (640 - 2.5 * 80) * scale + 81 });
+    assert.equal(flipped.x, -1.25); assert.equal(flipped.y, 2.5);
     const lineup = Object.create(LineupView.prototype); lineup.camera = screen.camera;
     lineup.root = { getComponent: () => ({ convertToNodeSpaceAR: point =>
       new Vec3(point.x - 360, point.y - 640, 0) }) };
@@ -670,7 +673,12 @@ test('触点转换使用渲染相机，适应视口偏移和不同缩放', () =>
 function viewFixture() {
   const screen = Object.create(PrototypeView.prototype); screen.config = config;
   const ballPaths = []; const ballFills = []; const shadows = [];
-  screen.bodies = { clear() {}, circle() {}, fill() {}, stroke() {} };
+  screen.turnRings = new Map(); screen.ringAngle = 0;
+  screen.bodyNodes = new Map();
+  screen.node = () => ({ setPosition(x, y) { this.position = { x, y }; }, addComponent() {
+    return { node: this, clears: 0, clear() { this.clears++; }, circle() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {} };
+  } });
+  screen.drawTurnRing = () => {};
   screen.ballSurface = new BallSurface();
   screen.ball = { clear() { ballPaths.length = 0; ballFills.length = 0; shadows.length = 0; }, circle() {},
     ellipse(x, y, rx, ry) { shadows.push({ x, y, rx, ry }); },
@@ -690,7 +698,8 @@ function viewFixture() {
   screen.aim = { clear() { lines.length = 0; aimStrokes.length = 0; currentPath = []; },
     moveTo(x, y) { lines.push([x, y]); currentPath.push([x, y]); },
     lineTo(x, y) { lines.push([x, y]); currentPath.push([x, y]); },
-    stroke() { aimStrokes.push({ points: currentPath, color: this.strokeColor, lineWidth: this.lineWidth }); currentPath = []; } };
+    stroke() { aimStrokes.push({ points: currentPath, color: this.strokeColor, lineWidth: this.lineWidth }); currentPath = []; },
+    circle() {}, fill() {} };
   const state = createPrototypeState('view', config, 'normal');
   return { screen, state, lines, aimStrokes, circles, ballPaths, ballFills, shadows };
 }
@@ -829,6 +838,28 @@ test('最后五秒高亮，事件覆盖层和终局面板按状态互斥显示',
   assert.equal(screen.resultTitle.string, '蓝方获胜');
   assert.match(screen.resultScore.string, /蓝 2 : 1 红/);
 });
+test('红方在本机底部，旋转提示只围绕当前可发射的球员', () => {
+  const { screen, circles } = viewFixture();
+  const initial = createStandardMatchState('red-view', config, 5, catalog);
+  const state = { ...initial, activeOperatorId: 'red' };
+  const player = state.players.find(p => p.ownerId === 'red');
+  screen.flipped = true;
+  const read = () => [...screen.turnRings].filter(([, node]) => node.active);
+  screen.render(state, { playerId: player.instanceId, aim: { direction: { x: 0, y: -1 }, power: 0.5 } }, '', '');
+  assert.equal(read().length, 5);
+  const node = screen.turnRings.get(player.instanceId);
+  assert.equal(node.position.y, -player.position.y * 80); assert.ok(node.position.y < 0);
+  assert.equal(circles[0].y, node.position.y);
+  assert.equal(screen.redScore.string, '0 红');
+  screen.render({ ...state, skills: { ...state.skills, forcedPlayerId: player.instanceId } }, null,
+    '', '', 0, null, false, 0, 0.15);
+  assert.deepEqual(read().map(([id]) => id), [player.instanceId]); assert.ok(node.angle > 0);
+  screen.render({ ...state, phase: 'Simulating' }, null, '', '');
+  assert.deepEqual(read(), []);
+  screen.render({ ...state, activeOperatorId: 'blue' }, null, '', '');
+  assert.equal(read().length, 5);
+  assert.ok(read().every(([id]) => state.players.find(p => p.instanceId === id).ownerId === 'blue'));
+});
 test('终场进球的中央庆祝完整播放，比分即时刷新，结算在淡出后显示', () => {
   const { screen } = viewFixture();
   const state = createStandardMatchState('goal-celebration', config, 7, catalog);
@@ -878,6 +909,16 @@ test('立体瞄准线由投影、主体和高光组成，无箭头且总长方�
     assert.ok(Math.abs(Math.hypot(body.points[2][0]-body.points[1][0],
       body.points[2][1]-body.points[1][1]) - config.aimDashGap*80) < 1e-8);
   }
+});
+test('红方视角也会显示单独高亮的边框反射线', () => {
+  const { screen, state, aimStrokes } = viewFixture();
+  const placed = { ...state, players: state.players.map((p, index) => index === 0 ? { ...p, position: { x: 2.6, y: 0 } } : p) };
+  screen.flipped = true;
+  screen.render(placed, { playerId: placed.players[0].instanceId, aim: { direction: { x: 1, y: 0 }, power: 0.7 } }, '', '');
+  const reflected = aimStrokes[3];
+  assert.ok(reflected.color.r === 255 && reflected.color.g === 208);
+  assert.ok(Math.abs(reflected.points[0][0] + (config.fieldWidth / 2 - config.playerRadius) * 80) < 1e-8);
+  assert.ok(reflected.points.at(-1)[0] > reflected.points[0][0]);
 });
 test('C 罗干扰时瞄准线按权威技能状态摆动', () => {
   const { screen, state, aimStrokes } = viewFixture();

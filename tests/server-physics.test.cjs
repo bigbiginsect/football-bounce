@@ -5,7 +5,7 @@ const { LocalMatch } = require('../.test-output/application/LocalMatch.js');
 const { prototypeConfig, freezeConfig, createStandardMatchState } = require('../.test-output/core/PrototypeConfig.js');
 const { parsePlayerCatalog, createPlayerConditions, getPlayerTemplate, playerGameplayValues } = require('../.test-output/core/PlayerCatalog.js');
 const { validSnapshot } = require('../.test-output/core/LanProtocol.js');
-const { aimOffset } = require('../.test-output/core/LaunchGesture.js');
+const { aimOffset, aimPath } = require('../.test-output/core/LaunchGesture.js');
 let b2;
 try { b2 = require(process.env.CREATOR_BOX2D_MODULE_PATH || '../server/node_modules/@cocos/box2d'); } catch { /* 环境缺少依赖时明确跳过。 */ }
 const catalog = parsePlayerCatalog(require('../assets/resources/config/players.json')), config = freezeConfig(prototypeConfig);
@@ -15,6 +15,46 @@ function setup(t) {
     const s = state(), physics = new Box2DPhysics(b2, config, s, catalog);
     t.after(() => physics.dispose()); return { s, physics };
 }
+test('瞄准按球员半径在边框、端线、球门后壁和角簧处反射', () => {
+    const path = (origin, direction, curve = 0) => aimPath({ origin, direction, length: 2, maxBend: 0.4 }, curve, config);
+    const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`);
+    const right = path({ x: 2.6, y: 0 }, { x: 1, y: 0 });
+    near(right[1].x, config.fieldWidth / 2 - config.playerRadius);
+    near(right.at(-1).x, 1.6);
+    const end = path({ x: 2, y: 4.5 }, { x: 0, y: 1 });
+    near(end[1].y, config.fieldHeight / 2 - config.playerRadius);
+    const goal = path({ x: 0, y: 4.5 }, { x: 0, y: 1 });
+    near(goal[1].y, config.fieldHeight / 2 + config.goalDepth - config.playerRadius);
+    assert.ok(goal.at(-1).y < goal[1].y);
+    const diagonal = Math.SQRT1_2;
+    const corner = path({ x: 2.5, y: 4.35 }, { x: diagonal, y: diagonal });
+    near(Math.hypot(config.fieldWidth / 2 - corner[1].x, config.fieldHeight / 2 - corner[1].y),
+        config.cornerBumperRadius + config.playerRadius);
+    assert.ok(corner.at(-1).x < corner[1].x && corner.at(-1).y < corner[1].y);
+    const curved = path({ x: 2.6, y: 0 }, { x: 1, y: 0 }, 1);
+    const impact = curved.at(-2); near(impact.x, config.fieldWidth / 2 - config.playerRadius);
+    assert.ok(curved.at(-1).x < impact.x && curved.at(-1).y > impact.y);
+});
+
+test('真实 Box2D 进入球门后与侧门框及后壁碰撞反弹', t => {
+    const f = setup(t); if (!f) return;
+    const { s, physics } = f;
+    const player = s.players[0];
+    for (const [position, velocity, axis, limit] of [
+        [{ x: 0.79, y: 5.57 }, { x: 3, y: 0 }, 'x', config.goalWidth / 2 - config.playerRadius],
+        [{ x: 0, y: 5.36 }, { x: 0, y: 4 }, 'y', config.fieldHeight / 2 + config.goalDepth - config.playerRadius],
+    ]) {
+        physics.restore({ ...s, players: s.players.map(body => body === player ? { ...body, position, velocity } : body) });
+        let bounced = false;
+        for (let step = 0; step < 16; step++) {
+            physics.step(config.fixedStep);
+            const body = physics.sample().players.find(body => body.instanceId === player.instanceId);
+            assert.ok(body.position[axis] <= limit + 0.02);
+            bounced ||= body.velocity[axis] < -0.1;
+        }
+        assert.ok(bounced);
+    }
+});
 test('电脑真实Box2D按球员质量/力量发射，快照仅含JSON且速度受上限约束', t => {
     const f = setup(t); if (!f) return; const { s, physics } = f;
     const player = s.players[0], values = playerGameplayValues(getPlayerTemplate(catalog, player.templateId), config);

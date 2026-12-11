@@ -3,19 +3,21 @@ import type { Command } from './Command';
 import { matchPlayerAttributes, playerAimLength } from './PlayerCatalog';
 import { effectiveAimDirection } from './PlayerSkills';
 import type { PrototypeConfig } from './PrototypeConfig';
+import { firstBoundaryImpact } from './BoundaryGeometry';
 
 export const maxBendToLength = 0.23;
 export type AimGuide = Omit<CurveFlight, 'playerId' | 'bend'> & { readonly maxBend: number };
 // 手机试玩参数。用统一的横拉行程控制归一化弯度，实际偏移仍由球员属性决定。
 const fullCurveDrag = 0.85;
-const curveHitSegments = 12;
+const curveGuideSegments = 24;
 
-export function aimGuide(player: PlayerState, state: GameState, rawDirection: Vector2Data, config: PrototypeConfig): AimGuide {
+export function aimGuide(player: PlayerState, state: GameState, direction: Vector2Data, config: PrototypeConfig,
+    alreadyAdjusted = false): AimGuide {
     const attributes = matchPlayerAttributes(player, state);
     const length = playerAimLength(attributes?.precision ?? 50, player.skill, config);
     const maxBend = Math.min(length * maxBendToLength,
         config.aimCurveMaxBend * Math.min(1.25, (attributes?.curve ?? 50) / 100));
-    return { origin: player.position, direction: effectiveAimDirection(state, rawDirection), length, maxBend };
+    return { origin: player.position, direction: alreadyAdjusted ? direction : effectiveAimDirection(state, direction), length, maxBend };
 }
 
 /** 首尾固定的抛物线，bend 为弦中点处实际横向位移。 */
@@ -23,6 +25,44 @@ export function aimOffset(direction: Vector2Data, length: number, bend: number, 
     const progress = distance / length;
     const lateral = 4 * bend * progress * (1 - progress);
     return { x: direction.x * distance - direction.y * lateral, y: direction.y * distance + direction.x * lateral };
+}
+
+/** 只预测固定边界。弧线碰撞即结束，余下导线从碰撞点沿切线反射。 */
+export function aimPath(guide: AimGuide, curve: number, config: PrototypeConfig) {
+    const { origin, length } = guide;
+    const bend = curve * guide.maxBend;
+    const points: (Vector2Data & { readonly distance: number; readonly impact?: true })[] = [{ ...origin, distance: 0 }];
+    let direction = guide.direction;
+    let distance = 0; let bounces = 0; let segment = 0;
+    let curved = bend !== 0;
+    while (distance < length - 1e-8 && bounces < 6) {
+        const from = points[points.length - 1];
+        const next = curved ? Math.min(length, ++segment * length / curveGuideSegments) : length;
+        const offset = curved ? aimOffset(direction, length, bend, next)
+            : { x: direction.x * (next - distance), y: direction.y * (next - distance) };
+        const base = curved ? origin : from;
+        const to = { x: base.x + offset.x, y: base.y + offset.y };
+        const hit = firstBoundaryImpact(from, to, config.playerRadius, config);
+        if (!hit) {
+            points.push({ ...to, distance: next }); distance = next; continue;
+        }
+        distance += (next - distance) * hit.fraction;
+        if (hit.fraction > 0) points.push({ x: from.x + (to.x - from.x) * hit.fraction,
+            y: from.y + (to.y - from.y) * hit.fraction, distance, impact: true });
+        else points[points.length - 1] = { ...from, impact: true };
+        if (curved) {
+            const slope = (4 * bend / length) * (1 - 2 * distance / length);
+            const norm = Math.hypot(1, slope);
+            direction = { x: (direction.x - direction.y * slope) / norm,
+                y: (direction.y + direction.x * slope) / norm };
+            curved = false;
+        }
+        const { x, y } = hit.normal;
+        const support = 2 * (direction.x * x + direction.y * y);
+        direction = { x: direction.x - support * x, y: direction.y - support * y };
+        bounces++;
+    }
+    return points;
 }
 
 export function curveVelocity(flight: CurveFlight, body: BodyState, seconds: number, stopSpeed: number): Vector2Data | null {
@@ -81,17 +121,15 @@ export class LaunchGesture {
         return guide && guide.maxBend > 0 ? guide : undefined;
     }
     private hitsGuide(point: Vector2Data, guide: AimGuide, curve: number): boolean {
-        const x = point.x - guide.origin.x; const y = point.y - guide.origin.y;
-        const bend = curve * guide.maxBend;
         const radiusSquared = this.config.aimCurveTouchRadius ** 2;
-        let start = { x: 0, y: 0 };
+        const path = aimPath(guide, curve, this.config);
         // 检查整条曲线的等宽触摸范围，覆盖虚线空隙和首尾。
-        for (let i = 1; i <= curveHitSegments; i++) {
-            const end = aimOffset(guide.direction, guide.length, bend, guide.length * i / curveHitSegments);
+        for (let i = 1; i < path.length; i++) {
+            const start = path[i - 1]; const end = path[i];
+            const x = point.x - start.x; const y = point.y - start.y;
             const dx = end.x - start.x; const dy = end.y - start.y;
-            const t = Math.max(0, Math.min(1, ((x - start.x) * dx + (y - start.y) * dy) / (dx * dx + dy * dy)));
-            if ((x - start.x - t * dx) ** 2 + (y - start.y - t * dy) ** 2 <= radiusSquared) return true;
-            start = end;
+            const t = Math.max(0, Math.min(1, (x * dx + y * dy) / (dx * dx + dy * dy)));
+            if ((x - t * dx) ** 2 + (y - t * dy) ** 2 <= radiusSquared) return true;
         }
         return false;
     }

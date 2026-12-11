@@ -3,8 +3,9 @@ import type { ConditionSession } from '../core/GameState';
 import type { MatchLineups } from '../core/Lineup';
 import type { PlayerCatalog } from '../core/PlayerCatalog';
 import type { PrototypeConfig } from '../core/PrototypeConfig';
-import { cloneLan, lanSettings, lanSignature, parseClientMessage, parseSelection, selectionLineup } from '../core/LanProtocol';
-import type { RoomStatus, ServerMessage, TeamSelection } from '../core/LanProtocol';
+import { aimMatchesTurn, cloneLan, lanSettings, lanSignature, packMotionBody, parseClientMessage, parseSelection,
+    selectionLineup } from '../core/LanProtocol';
+import type { AimMessage, LanSide, RoomStatus, ServerMessage, TeamSelection } from '../core/LanProtocol';
 import type { LocalMatch, CommandResult } from './LocalMatch';
 import type { LanPeer } from './LanTransport';
 
@@ -13,6 +14,7 @@ export interface LanHostHooks {
     roomChanged(room: RoomStatus): void;
     ended(reason: string): void;
     ballAngle(): number;
+    aimChanged?(message: AimMessage): void;
 }
 
 /** 连接绑定红方身份；只有本类及 LocalMatch 能推进权威比赛。时间由组合层注入。 */
@@ -22,6 +24,8 @@ export class LanHost {
     private closed = false;
     private idle = 0;
     private snapshotTime = 0;
+    private motionTime = 0;
+    private lastMotionStep = 0;
     private round = 1;
     private stage: RoomStatus['stage'] = 'Selecting';
     private blue?: TeamSelection;
@@ -75,6 +79,7 @@ export class LanHost {
             if (!result.ok) this.reject(result.reason, message.command.commandId);
             break;
         }
+        case 'Aim': this.preview(message, 'red'); break;
         case 'Rematch': if (message.round === this.round) this.rematch(); break;
         case 'Leave': this.close('对方已退出房间，本场已中止'); break;
         case 'Hello': this.reject('连接已完成握手'); break;
@@ -94,6 +99,12 @@ export class LanHost {
         } catch { this.close('创建比赛失败，请重新创建房间'); }
     }
     executeBlue(command: Command): CommandResult { return this.execute(command, 'blue'); }
+    preview(message: AimMessage, side: LanSide): void {
+        if (this.closed || this.stage !== 'Playing' || !this.match
+            || !aimMatchesTurn(message, this.match.getSnapshot(), side)) return;
+        if (side === 'blue') this.send(message);
+        else this.hooks.aimChanged?.(message);
+    }
     private execute(command: Command, side: 'blue' | 'red'): CommandResult {
         if (this.closed || this.stage !== 'Playing' || !this.match) return { ok: false, reason: 'WrongPhase' };
         const result = this.match.execute(command, side);
@@ -115,19 +126,30 @@ export class LanHost {
             }
         }
         if (!this.match || this.stage !== 'Playing') return;
-        const before = this.match.getSnapshot();
-        this.match.advance(seconds); this.snapshotTime += seconds;
-        const after = this.match.getSnapshot();
+        const before = this.match.getProgress();
+        this.match.advance(seconds); this.snapshotTime += seconds; this.motionTime += seconds;
+        const after = this.match.getProgress();
         if (after.phase === 'Finished') {
             this.stage = 'Finished'; this.notifyRoom(); this.publish();
         } else if (after.turnNumber !== before.turnNumber || after.phase !== before.phase
-            || this.snapshotTime >= lanSettings.snapshotSeconds) this.publish();
+            || after.curved !== before.curved || after.bonusHit !== before.bonusHit
+            || this.snapshotTime + 1e-9 >= (after.phase === 'Simulating' ? lanSettings.keyframeSeconds : lanSettings.snapshotSeconds)) {
+            this.publish();
+        } else if (after.phase === 'Simulating' && this.motionTime + 1e-9 >= lanSettings.motionSeconds) {
+            const status = this.match.getSimulationStatus();
+            if (status.seconds <= this.lastMotionStep) return;
+            const { bodies, ...motion } = this.match.getMotionSample();
+            this.motionTime = 0; this.lastMotionStep = status.seconds;
+            this.send({ type: 'Motion', round: this.round, ...motion, seconds: status.seconds,
+                droppedSeconds: status.droppedSeconds, ballAngle: this.hooks.ballAngle(), bodies: bodies.map(packMotionBody) });
+        }
     }
     private publish(): void {
         if (!this.match) return;
-        this.snapshotTime = 0;
+        const status = this.match.getSimulationStatus();
+        this.snapshotTime = 0; this.motionTime = 0; this.lastMotionStep = status.seconds;
         this.send({ type: 'Snapshot', round: this.round, state: this.match.getSnapshot(),
-            status: this.match.getSimulationStatus(), ballAngle: this.hooks.ballAngle() });
+            status, ballAngle: this.hooks.ballAngle() });
     }
     private notifyRoom(): void {
         const room = this.getRoom(); this.send({ type: 'Lobby', room });

@@ -4,7 +4,7 @@ import type { ConditionSession, GameState } from '../core/GameState';
 import type { MatchLineups } from '../core/Lineup';
 import type { PlayerCatalog } from '../core/PlayerCatalog';
 import type { PrototypeConfig } from '../core/PrototypeConfig';
-import { lanSignature, type LanSide, type RoomStatus, type SimulationStatus, type TeamSelection } from '../core/LanProtocol';
+import { lanSignature, type AimMessage, type LanSide, type RoomStatus, type SimulationStatus, type TeamSelection } from '../core/LanProtocol';
 import { LanHost } from '../application/LanHost';
 import { LanClient } from '../application/LanClient';
 import type { LocalMatch, CommandResult } from '../application/LocalMatch';
@@ -20,6 +20,7 @@ interface LanControllerHooks {
     clear(): void;
     createMatch(lineups: MatchLineups, matchId: string, conditions: ConditionSession): LocalMatch;
     snapshot(state: GameState, status: SimulationStatus, ballAngle: number): void;
+    aimChanged(message: AimMessage): void;
     rejected(reason: string): void;
     ballAngle(): number;
 }
@@ -160,6 +161,7 @@ export class LanController {
             createMatch: (lineups, id, conditions) => this.hooks.createMatch(lineups, id, conditions),
             roomChanged: room => this.roomChanged(room), ended: reason => this.end(reason),
             ballAngle: () => this.hooks.ballAngle(),
+            aimChanged: message => this.hooks.aimChanged(message),
         });
         this.host = host;
         const server = new LanSocketServer(); this.server = server;
@@ -184,6 +186,7 @@ export class LanController {
             this.client = new LanClient(peer, this.config, this.catalog, {
                 welcomed: conditions => { this.roomConditions = conditions; },
                 roomChanged: room => this.roomChanged(room), snapshot: (state, status, angle) => this.hooks.snapshot(state, status, angle),
+                aimChanged: message => this.hooks.aimChanged(message),
                 rejected: reason => this.hooks.rejected(reason), ended: reason => this.end(reason),
             }, remote);
             this.client.start();
@@ -219,6 +222,9 @@ export class LanController {
     launch(command: Command): CommandResult {
         if (this.host) return this.host.executeBlue(command);
         return this.client?.launch(command) ? { ok: true, revision: 0 } : { ok: false, reason: 'WrongPhase' };
+    }
+    preview(message: AimMessage): void {
+        if (this.host) this.host.preview(message, 'blue'); else this.client?.preview(message);
     }
     rematch(): void { if (this.host) this.host.rematch(); else this.client?.rematch(); }
     tick(seconds: number): void { this.host?.tick(seconds); this.client?.tick(seconds); }

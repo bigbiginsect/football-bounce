@@ -2,13 +2,15 @@ import { _decorator, Camera, Canvas, Component, EventTouch, input, Input, game, 
     Label, Node, UITransform, JsonAsset, SpriteFrame, assetManager, AssetManager, isValid,
     AudioClip, AudioSource } from 'cc';
 import { LocalMatch } from '../application/LocalMatch';
+import { MotionPlayback } from '../application/LanClient';
 import { createStandardMatchState, freezeConfig, prototypeConfig, PrototypeConfig } from '../core/PrototypeConfig';
 import { aimGuide, LaunchGesture } from '../core/LaunchGesture';
 import { CocosPhysics } from '../adapters/physics/CocosPhysics';
 import { PrototypeView } from './PrototypeView';
 import { createPlayerConditions, parsePlayerCatalog, PlayerCatalog } from '../core/PlayerCatalog';
 import type { ConditionSession, GameState, Vector2Data } from '../core/GameState';
-import type { SimulationStatus } from '../core/LanProtocol';
+import { aimMatchesTurn, lanSettings, type AimMessage, type SimulationStatus } from '../core/LanProtocol';
+import { effectiveAimDirection } from '../core/PlayerSkills';
 import { LanController } from './LanController';
 import { LineupEditor, LineupEdit } from '../application/LineupEditor';
 import type { MatchLineups } from '../core/Lineup';
@@ -39,6 +41,11 @@ export class Boot extends Component {
     private remoteState?: GameState;
     private remoteStatus?: SimulationStatus;
     private remoteBallAngle = 0;
+    private readonly playback = new MotionPlayback();
+    private opponentAim?: AimMessage;
+    private sentAim?: AimMessage;
+    private aimTime = 0;
+    private gestureTurn = 0;
     private physics?: CocosPhysics;
     private screen?: PrototypeView;
     private lineupView?: LineupView;
@@ -152,8 +159,10 @@ export class Boot extends Component {
                     this.clearMatch(); this.createNetworkScreen(state); this.feedbackTracker.reset(state);
                 }
                 this.remoteState = state; this.remoteStatus = status; this.remoteBallAngle = angle;
-                this.draw();
+                this.playback.push(state, status.seconds, angle);
+                this.collectFeedback(state, status);
             },
+            aimChanged: message => { this.opponentAim = message.preview ? message : undefined; },
             rejected: reason => { this.message = `操作被拒绝：${reason}`; },
             ballAngle: () => this.physics?.getBallAngle() ?? 0,
         });
@@ -176,6 +185,7 @@ export class Boot extends Component {
         this.gesture?.cancel(); this.physics?.dispose(); this.physics = undefined;
         this.screen?.dispose(); this.screen = undefined; this.match = undefined;
         this.remoteState = undefined; this.remoteStatus = undefined; this.remoteBallAngle = 0;
+        this.playback.clear(); this.opponentAim = undefined; this.sentAim = undefined; this.aimTime = 0;
         this.lineupView?.dispose(); this.lineupView = undefined; this.lineupEditor = undefined;
         this.audioSource?.stop(); this.feedbackTracker.reset();
         this.feedbackOverlay = null; this.feedbackSeconds = 0; this.collisionCooldown = 0; this.message = '';
@@ -187,7 +197,8 @@ export class Boot extends Component {
         this.lineups = { blue: team('blue'), red: team('red') };
         this.lineupView?.dispose(); this.lineupView = undefined; this.lineupEditor = undefined;
         this.screen = new PrototypeView(this.content!.node, this.camera, this.config, () => this.lan?.rematch(),
-            () => this.lan?.rematch(), this.catalog, this.portraitFrames, () => this.lan?.openMenu('已退出房间'));
+            () => this.lan?.rematch(), this.catalog, this.portraitFrames, () => this.lan?.openMenu('已退出房间'),
+            undefined, this.lan?.side === 'red');
         this.screen.setPlayers(state);
     }
     private getState(): GameState | undefined { return this.match?.getSnapshot() ?? this.remoteState; }
@@ -265,7 +276,7 @@ export class Boot extends Component {
         const player = state.players.find(p => p.ownerId === state.activeOperatorId
             && (!state.skills.forcedPlayerId || p.instanceId === state.skills.forcedPlayerId)
             && Math.hypot(p.position.x - point.x, p.position.y - point.y) <= this.config.playerRadius);
-        if (player) this.gesture!.begin(id, player.instanceId, point);
+        if (player && this.gesture!.begin(id, player.instanceId, point)) this.gestureTurn = state.turnNumber;
     };
     private readonly moveTouch = (event: EventTouch): void => {
         const id = event.getID(); if (id === null) return;
@@ -278,7 +289,9 @@ export class Boot extends Component {
         if (this.paused || !this.screen || !this.gesture?.tracks(id)) return;
         const launch = this.gesture?.end(id, this.screen.toField(event.getLocation()));
         if (!launch?.aim) return;
-        const state = this.getState(); if (!state) return;
+        const state = this.getState();
+        if (!state || state.phase !== 'Aiming' || state.turnNumber !== this.gestureTurn) return;
+        this.shareAim(state, null, 0);
         const operatorId = this.lan?.side ?? state.activeOperatorId;
         const command = { type: 'Launch' as const, commandId: `${state.matchId}-${operatorId}-${++this.commandSequence}`,
             matchId: state.matchId, turnNumber: state.turnNumber, operatorId, playerId: launch.playerId,
@@ -338,7 +351,7 @@ export class Boot extends Component {
         const state = this.getState(); const status = this.getStatus();
         if (state && status) {
             this.collectFeedback(state, status);
-            this.draw(state, status);
+            this.draw(state, status, deltaSeconds);
         }
     }
     private collectFeedback(state: GameState, status: SimulationStatus): void {
@@ -369,11 +382,29 @@ export class Boot extends Component {
         if (!clip || this.background) return;
         this.audioSource?.playOneShot(clip, volume);
     }
-    private draw(state = this.getState(), status = this.getStatus()): void {
+    private shareAim(state: GameState, gesture: ReturnType<LaunchGesture['preview']>, deltaSeconds: number): void {
+        const lan = this.lan;
+        if (!lan?.side || state.phase !== 'Aiming' || state.activeOperatorId !== lan.side) {
+            this.sentAim = undefined; this.aimTime = 0; return;
+        }
+        this.aimTime += deltaSeconds;
+        const last = this.sentAim?.turnNumber === state.turnNumber ? this.sentAim.preview : null;
+        const shot = gesture?.aim;
+        if (shot && last && this.aimTime < lanSettings.aimSeconds) return;
+        const preview = shot ? { playerId: gesture!.playerId,
+            aim: { ...shot, direction: effectiveAimDirection(state, shot.direction) } } : null;
+        if (preview ? last && last.playerId === preview.playerId && last.aim.power === preview.aim.power
+            && last.aim.curve === preview.aim.curve && last.aim.direction.x === preview.aim.direction.x
+            && last.aim.direction.y === preview.aim.direction.y : !last) return;
+        this.sentAim = { type: 'Aim', matchId: state.matchId, turnNumber: state.turnNumber, preview };
+        this.aimTime = 0;
+        lan.preview(this.sentAim);
+    }
+    private draw(state = this.getState(), status = this.getStatus(), deltaSeconds = 0): void {
         if (!state || !status || !this.screen) return;
         let gesture = this.gesture?.preview() ?? null;
         const selected = gesture && state.players.find(player => player.instanceId === gesture!.playerId);
-        if (gesture && (state.phase !== 'Aiming' || selected?.ownerId !== state.activeOperatorId
+        if (gesture && (state.phase !== 'Aiming' || state.turnNumber !== this.gestureTurn || selected?.ownerId !== state.activeOperatorId
             || Boolean(state.skills.forcedPlayerId && selected.instanceId !== state.skills.forcedPlayerId))) {
             this.gesture?.cancel(); gesture = null;
         }
@@ -402,10 +433,17 @@ export class Boot extends Component {
         const restriction = forcedPlayer ? '仅可操作内马尔' : '';
         const lag = status.droppedSeconds > 0.01 ? '卡顿已限步' : '';
         const notices = restriction && lag ? `${restriction} · ${lag}` : restriction || lag;
-        this.screen.render(state, gesture, this.message || networkTitle, notices ? `${turnInfo}\n${notices}` : turnInfo,
-            this.physics?.getBallAngle?.() ?? this.remoteBallAngle, this.feedbackOverlay,
+        const opponent = this.opponentAim;
+        const watching = opponent && aimMatchesTurn(opponent, state, state.activeOperatorId) ? opponent.preview : null;
+        if (!watching) this.opponentAim = undefined;
+        const motion = this.playback.advance(deltaSeconds);
+        const display = motion ? { ...state, ball: motion.state.ball, players: motion.state.players } : state;
+        this.screen.render(display, gesture ?? watching, this.message || networkTitle, notices ? `${turnInfo}\n${notices}` : turnInfo,
+            this.physics?.getBallAngle?.() ?? motion?.angle ?? this.remoteBallAngle, this.feedbackOverlay,
             status.reason === 'goal' || status.reason === 'kickoff-violation' || status.reason === 'invalid',
-            this.feedbackOverlay?.type === 'goal' ? goalCelebrationSeconds - this.feedbackSeconds : 0);
+            this.feedbackOverlay?.type === 'goal' ? goalCelebrationSeconds - this.feedbackSeconds : 0,
+            deltaSeconds, !gesture && Boolean(watching));
+        this.shareAim(state, gesture, deltaSeconds);
     }
     onDestroy(): void {
         if (this.content) view.off('canvas-resize', this.layout, this);

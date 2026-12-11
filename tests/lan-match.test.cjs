@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { LanHost } = require('../.test-output/application/LanHost.js');
-const { LanClient } = require('../.test-output/application/LanClient.js');
+const { LanClient, MotionPlayback } = require('../.test-output/application/LanClient.js');
 const { LocalMatch } = require('../.test-output/application/LocalMatch.js');
 const { LineupEditor } = require('../.test-output/application/LineupEditor.js');
 const { prototypeConfig, freezeConfig, createStandardMatchState } = require('../.test-output/core/PrototypeConfig.js');
@@ -132,6 +132,42 @@ test('旧快照与旧轮次不覆盖最新状态，非法快照导致明确中�
     packet.round = 1; packet.state.players[0].position.x = 999;
     s.a.send(JSON.stringify(packet)); s.pump();
     assert.match(s.events.clientEnd.at(-1), /快照/); assert.equal(s.events.hostEnd.length, 1);
+});
+test('10 毫秒同步阈值发送较小的运动包，重复物理步不重发', () => {
+    const s = setup(); s.ready();
+    const side = s.match.getSnapshot().activeOperatorId;
+    if (side === 'blue') s.host.executeBlue(s.command(side)); else s.client.launch(s.command(side));
+    s.pump();
+    const keyframe = s.sent.host.at(-1);
+    assert.equal(JSON.parse(keyframe).type, 'Snapshot');
+    assert.equal(lanSettings.motionSeconds, 0.01);
+    for (const dt of [0.01, 0.01, 0.005, 0.01, 0.01]) s.tick(dt);
+    const motion = s.sent.host.filter(data => JSON.parse(data).type === 'Motion');
+    assert.equal(motion.length, 2);
+    assert.ok(motion.every(data => data.length < keyframe.length / 2));
+    const latest = s.events.snapshots.at(-1);
+    assert.deepEqual(latest.state.players, s.match.getSnapshot().players);
+    assert.equal(latest.status.seconds, 2 * config.fixedStep);
+    assert.equal(latest.angle, 42);
+    s.a.send(motion[0]); s.pump(); assert.equal(s.events.snapshots.at(-1), latest);
+});
+
+test('抖动缓冲按物理时刻补帧，断续时停在最近采样，复位立即结束缓冲', () => {
+    const playback = new MotionPlayback();
+    const base = { ...createStandardMatchState('motion', config, 1, catalog), phase: 'Simulating' };
+    const frame = (x, angle, seconds) => playback.push({ ...base, ball: { ...base.ball, position: { x, y: 0 } },
+        players: base.players.map((player, i) => i === 0 ? { ...player, position: { x, y: 1 } } : player) }, seconds, angle);
+    frame(0, 179, 0);
+    assert.equal(playback.advance(0.02).state.ball.position.x, 0);
+    frame(1, -179, 0.05); frame(2, -177, 0.1);
+    const sampled = playback.advance(0.065);
+    assert.ok(sampled.state.ball.position.x > 0 && sampled.state.ball.position.x < 1);
+    assert.equal(sampled.state.players[0].position.x, sampled.state.ball.position.x);
+    assert.ok(sampled.angle > 179 && sampled.angle < 181);
+    assert.equal(playback.advance(0.3).state.ball.position.x, 2);
+    assert.equal(playback.advance(0.2).state.ball.position.x, 2);
+    playback.push({ ...base, phase: 'Aiming', turnNumber: 2 }, 0.1, 0);
+    assert.equal(playback.advance(0), undefined);
 });
 test('版本不一致、第二客人、握手超时不会占据合法席位', () => {
     const s = setup(); const other = pair(); s.host.attach(other.a); other.pump();

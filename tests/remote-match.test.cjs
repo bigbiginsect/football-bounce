@@ -32,11 +32,12 @@ function fixture(patch = {}, limits = {}) {
             close: () => { if (closed) return; closed = true; queue.push(() => clientPeer.onClose?.()); } };
         const clientPeer = { send: data => { if (closed) throw Error('closed'); queue.push(() => server.onMessage?.(data)); },
             close: () => { if (closed) return; closed = true; queue.push(() => server.onClose?.()); } };
-        const events = { rooms: [], snapshots: [], rejections: [], ended: [] };
+        const events = { rooms: [], snapshots: [], rejections: [], ended: [], aim: [] };
         gateway.attach(server);
         const client = new LanClient(clientPeer, configOverride, catalog, {
             welcomed: c => events.conditions = c, roomChanged: r => events.rooms.push(r),
             snapshot: state => events.snapshots.push(state), rejected: r => events.rejections.push(r), ended: r => events.ended.push(r),
+            aimChanged: message => events.aim.push(message),
         }, { action, roomCode });
         clients.push(client); client.start(); pump();
         return { client, peer: clientPeer, events, get code() { return client.getRoom()?.code; } };
@@ -58,6 +59,28 @@ test('远程电脑分配两条真实席位，统一心理和各自阵容，双�
     assert.equal(blue.events.snapshots.at(-1).players.find(p => p.ownerId === 'red').position.y, 3.95);
     assert.deepEqual(f.gateway.getStats(), { rooms: 1, connections: 2 }); f.gateway.close(); f.pump();
     assert.deepEqual(f.gateway.getStats(), { rooms: 0, connections: 0 }); assert.equal(f.ended.length, 1);
+});
+test('远程红蓝双方均能同步弧线和取消，旁观方与过期回合不能写入预览', () => {
+    const f = fixture(), blue = f.connect(), red = f.connect('Join', blue.code);
+    blue.client.ready(selection); red.client.ready(selection); f.pump();
+    const match = f.matches.get(blue.code);
+    for (let i = 0; i < 2; i++) {
+        const state = match.getSnapshot(); const side = state.activeOperatorId;
+        const [active, watching] = side === 'blue' ? [blue, red] : [red, blue];
+        const command = f.command(state, side, `preview-${i}`);
+        const message = { type: 'Aim', matchId: state.matchId, turnNumber: state.turnNumber,
+            preview: { playerId: command.playerId, aim: { direction: command.direction, power: 0.6, curve: -0.4 } } };
+        watching.peer.send(JSON.stringify(message)); f.pump(); assert.equal(active.events.aim.length, i ? 2 : 0);
+        const count = watching.events.aim.length;
+        active.client.preview(message); f.pump(); assert.deepEqual(watching.events.aim.at(-1), message);
+        assert.deepEqual(match.getSnapshot(), state);
+        active.client.preview({ ...message, preview: null }); f.pump();
+        assert.equal(watching.events.aim.at(-1).preview, null);
+        active.client.launch(command); f.pump();
+        for (let step = 0; step < 20; step++) f.tick(config.fixedStep);
+        active.peer.send(JSON.stringify(message)); f.pump(); assert.equal(watching.events.aim.length, count + 2);
+    }
+    f.gateway.close();
 });
 test('蓝红网络连接均拒绝冒充另一方、重复、过期及跨局发射', () => {
     const f = fixture({ matchSeconds: 10 }); const blue = f.connect(), red = f.connect('Join', blue.code);

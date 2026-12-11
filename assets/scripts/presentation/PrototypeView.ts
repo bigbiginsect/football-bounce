@@ -2,7 +2,8 @@ import { Node, UITransform, UIOpacity, Graphics, Color, Label, Vec3, isValid, Ca
     Mask, Sprite, SpriteFrame } from 'cc';
 import type { GameState, Vector2Data } from '../core/GameState';
 import type { PrototypeConfig } from '../core/PrototypeConfig';
-import { aimGuide, aimOffset, type LaunchGesture } from '../core/LaunchGesture';
+import { aimGuide, aimPath, type LaunchGesture } from '../core/LaunchGesture';
+import { createGoalWalls } from '../core/BoundaryGeometry';
 import type { PlayerCatalog } from '../core/PlayerCatalog';
 import { getPlayerTemplate, matchPlayerTemplate, playerGameplayValues } from '../core/PlayerCatalog';
 import type { MatchOverlay, MatchSide } from './MatchFeedback';
@@ -31,12 +32,16 @@ export class PrototypeView {
     private readonly turnPanel: Node;
     private readonly infoPanel: Node;
     private readonly modeButton?: Node;
-    private readonly bodies: Graphics;
+    private readonly bodiesLayer: Node;
+    private readonly bodyNodes = new Map<string, Graphics>();
     private readonly ball: Graphics;
     private readonly ballSurface = new BallSurface();
     private readonly portraitLayer: Node;
     private readonly portraitNodes = new Map<string, { node: Node; templateId: string }>();
     private readonly powerCircle: Graphics;
+    private readonly turnRingLayer: Node;
+    private readonly turnRings = new Map<string, Node>();
+    private ringAngle = 0;
     private readonly aim: Graphics;
     private readonly status: Label;
     private readonly info: Label;
@@ -64,7 +69,7 @@ export class PrototypeView {
     constructor(parent: Node, private readonly camera: Camera, private readonly config: PrototypeConfig, restart: () => void,
         editLineups: () => void,
         private readonly catalog?: PlayerCatalog, private readonly portraitFrames?: ReadonlyMap<string, SpriteFrame>,
-        networkExit?: () => void, modeMenu?: () => void) {
+        networkExit?: () => void, modeMenu?: () => void, private readonly flipped = false) {
         this.root = this.node(parent, 'Match', 720, 1280);
         this.surround = this.node(this.root, 'PitchSurround', 0, 0).addComponent(Graphics);
         this.header = this.node(this.root, 'MatchHeader', 0, 0);
@@ -89,12 +94,11 @@ export class PrototypeView {
         const g = field.addComponent(Graphics);
         const w = config.fieldWidth * pixelsPerMeter; const h = config.fieldHeight * pixelsPerMeter;
         this.drawGrass(g, w, h);
+        this.drawGoalMouth(g, -1, flipped ? 'red' : 'blue');
+        this.drawGoalMouth(g, 1, flipped ? 'blue' : 'red');
         this.drawCornerSprings(g, w, h);
         g.strokeColor = new Color(234, 244, 223, 232); g.lineWidth = 3;
         const goalWidth = config.goalWidth * pixelsPerMeter;
-        const goalDepth = config.goalDepth * pixelsPerMeter;
-        g.rect(-goalWidth / 2, h / 2, goalWidth, goalDepth);
-        g.rect(-goalWidth / 2, -h / 2 - goalDepth, goalWidth, goalDepth);
         // 边线内移半个描边宽度，草皮贴边时仍能看到完整的线。
         const sideLine = w / 2 - g.lineWidth / 2;
         g.moveTo(-sideLine, -h / 2); g.lineTo(-sideLine, h / 2); g.lineTo(-goalWidth / 2, h / 2);
@@ -104,7 +108,8 @@ export class PrototypeView {
         g.circle(0, 0, 72); g.stroke();
         g.rect(-120, -h / 2, 240, 115); g.rect(-120, h / 2 - 115, 240, 115); g.stroke();
         this.powerCircle = this.node(field, 'PowerCircle', w, h).addComponent(Graphics);
-        this.bodies = this.node(field, 'Bodies', w, h).addComponent(Graphics);
+        this.turnRingLayer = this.node(field, 'TurnRings', w, h);
+        this.bodiesLayer = this.node(field, 'Bodies', w, h);
         this.ball = this.node(field, 'Ball', w, h).addComponent(Graphics);
         this.portraitLayer = this.node(field, 'Portraits', w, h);
         this.aim = this.node(field, 'Aim', w, h).addComponent(Graphics);
@@ -148,8 +153,8 @@ export class PrototypeView {
     }
     resize(width: number, height: number): void {
         this.root.getComponent(UITransform)!.setContentSize(width, height);
-        const goalDepth = this.config.goalDepth * pixelsPerMeter;
-        const goalWidth = this.config.goalWidth * pixelsPerMeter;
+        const goalDepth = (this.config.goalDepth + this.config.wallThickness / 2) * pixelsPerMeter;
+        const goalWidth = (this.config.goalWidth + 2 * this.config.wallThickness) * pixelsPerMeter;
         // 普通竖屏按宽度缩放。短屏至少留出完整球门和一行控件所需的高度。
         const scale = Math.min(width / this.field.width,
             (height - 2 * goalMargin) / (this.field.height + 2 * goalDepth),
@@ -279,6 +284,49 @@ export class PrototypeView {
         g.rect(-width / 2, height / 2 - 10, width, 10);
         g.fill();
     }
+    private drawGoalMouth(g: Graphics, end: number, side: MatchSide): void {
+        const { fieldHeight, goalWidth, goalDepth, wallThickness } = this.config;
+        const line = end * fieldHeight * pixelsPerMeter / 2;
+        const half = goalWidth * pixelsPerMeter / 2;
+        const depth = goalDepth * pixelsPerMeter;
+        const edge = end * depth;
+        const blue = side === 'blue';
+        g.fillColor = new Color(9, 27, 39);
+        g.rect(-half, Math.min(line, line + edge), half * 2, depth); g.fill();
+        g.fillColor = blue ? new Color(31, 70, 97) : new Color(78, 43, 57);
+        g.rect(-half, Math.min(line, line + edge * 0.58), half * 2, depth * 0.58); g.fill();
+        // 网格向后壁收窄，外侧厚边与内侧高光提供门框的高度感。
+        g.strokeColor = blue ? new Color(113, 180, 216, 151) : new Color(222, 144, 157, 151);
+        g.lineWidth = 1.5;
+        for (let column = -6; column <= 6; column++) {
+            const x = column * (half - 2) / 6;
+            g.moveTo(x, line); g.lineTo(x * 0.89, line + edge);
+        }
+        for (const row of [0.21, 0.41, 0.59, 0.75, 0.89]) {
+            const y = line + edge * row; const inset = half * row * 0.105;
+            g.moveTo(-half + inset, y); g.lineTo(half - inset, y);
+        }
+        g.stroke();
+        const [left, right, back] = createGoalWalls(this.config, end);
+        const rail = wallThickness * pixelsPerMeter;
+        const outer = blue ? new Color(26, 80, 121) : new Color(124, 52, 71);
+        const face = blue ? new Color(101, 190, 235) : new Color(233, 130, 145);
+        const rim = blue ? new Color(207, 245, 255) : new Color(255, 215, 220);
+        const visibleDepth = depth + rail / 2;
+        const bottom = Math.min(line, line + end * visibleDepth);
+        for (const post of [left, right]) {
+            const x = (post.x - post.width / 2) * pixelsPerMeter;
+            g.fillColor = outer; g.rect(x, bottom, rail, visibleDepth); g.fill();
+            g.fillColor = face; g.rect(x + rail * 0.16, bottom, rail * 0.58, visibleDepth); g.fill();
+            g.fillColor = rim; g.rect(x + (post.x < 0 ? rail * 0.73 : 0), bottom, rail * 0.27, visibleDepth); g.fill();
+        }
+        const backWidth = back.width * pixelsPerMeter;
+        const backY = Math.min(line + edge, line + end * visibleDepth);
+        g.fillColor = outer; g.rect(-backWidth / 2, backY, backWidth, rail / 2); g.fill();
+        g.fillColor = face; g.rect(-backWidth / 2 + 3, backY + 2, backWidth - 6, rail * 0.29); g.fill();
+        g.strokeColor = new Color(238, 252, 244, 167); g.lineWidth = 1.5;
+        g.moveTo(-half, line); g.lineTo(half, line); g.stroke();
+    }
     private drawCornerSprings(g: Graphics, width: number, height: number): void {
         const radius = this.config.cornerBumperRadius * pixelsPerMeter;
         const sector = (cx: number, cy: number, sx: number, sy: number, r: number): void => {
@@ -344,6 +392,7 @@ export class PrototypeView {
     }
     /** 只在创建或更换阵容时调整节点；逐帧渲染只更新位置。 */
     setPlayers(state: GameState): void {
+        this.bodyFrame = undefined;
         if (!this.catalog || !this.portraitFrames) return;
         for (const [id, item] of this.portraitNodes) {
             const player = state.players.find(entry => entry.instanceId === id);
@@ -378,42 +427,83 @@ export class PrototypeView {
         // getUILocation 仅按 view 缩放换算，不能代替带相机/预览视口的世界坐标转换。
         const world = this.camera.screenToWorld(new Vec3(point.x, point.y, 0));
         const local = this.field.convertToNodeSpaceAR(world);
-        return { x: local.x / pixelsPerMeter, y: local.y / pixelsPerMeter };
+        const scale = this.flipped ? -pixelsPerMeter : pixelsPerMeter;
+        return { x: local.x / scale, y: local.y / scale };
     }
-    private drawBodies(state: GameState): void {
-        const previous = this.bodyFrame;
-        // 皮球运动不会使静止球员的网格失效。
-        if (previous && previous.activeOperatorId === state.activeOperatorId
-            && previous.players.length === state.players.length && state.players.every((player, index) => {
-                const last = previous.players[index];
-                return player.instanceId === last.instanceId && player.ownerId === last.ownerId && player.templateId === last.templateId
-                    && samePoint(player.position, last.position)
-                    && state.conditions.values[player.templateId] === previous.conditions.values[last.templateId];
-            })) return;
-        this.bodyFrame = state;
-        const g = this.bodies; g.clear();
+    private drawTurnRings(state: GameState, deltaSeconds: number): void {
+        this.ringAngle = (this.ringAngle + deltaSeconds * 64) % 360;
+        const scale = this.flipped ? -pixelsPerMeter : pixelsPerMeter;
         for (const player of state.players) {
-            g.fillColor = player.ownerId === 'blue' ? new Color(68, 167, 255) : new Color(245, 105, 102);
-            g.circle(player.position.x * pixelsPerMeter, player.position.y * pixelsPerMeter, this.config.playerRadius * pixelsPerMeter); g.fill();
-            g.strokeColor = player.ownerId === state.activeOperatorId ? new Color(255, 220, 90) : Color.WHITE;
-            g.lineWidth = player.ownerId === state.activeOperatorId ? 4 : 2; g.stroke();
-            this.portraitNodes?.get(player.instanceId)?.node.setPosition(
-                player.position.x * pixelsPerMeter, player.position.y * pixelsPerMeter);
-            const condition = state.conditions.values[player.templateId] ?? 'normal';
-            if (condition !== 'normal') {
-                const x = player.position.x * pixelsPerMeter + this.config.playerRadius * pixelsPerMeter + 7;
-                drawConditionBadge(g, condition, x, player.position.y * pixelsPerMeter, 19);
+            const visible = state.phase === 'Aiming' && player.ownerId === state.activeOperatorId
+                && (!state.skills.forcedPlayerId || state.skills.forcedPlayerId === player.instanceId);
+            let ring = this.turnRings.get(player.instanceId);
+            if (visible && !ring) {
+                ring = this.node(this.turnRingLayer, `TurnRing-${player.instanceId}`, 0, 0);
+                this.drawTurnRing(ring.addComponent(Graphics), player.ownerId === 'blue');
+                this.turnRings.set(player.instanceId, ring);
+            }
+            if (!ring) continue;
+            ring.active = visible;
+            if (visible) {
+                ring.setPosition(player.position.x * scale, player.position.y * scale);
+                ring.angle = this.ringAngle;
             }
         }
     }
-    private drawAim(state: GameState, gesture: ReturnType<LaunchGesture['preview']>): void {
+    private drawTurnRing(g: Graphics, blue: boolean): void {
+        const radius = this.config.playerRadius * pixelsPerMeter + 7.5;
+        const dashes = (inset: number, shift: number): void => {
+            for (let dash = 0; dash < 8; dash++) {
+                for (let segment = 0; segment <= 5; segment++) {
+                    const angle = (dash + segment * 0.108) * Math.PI / 4;
+                    const x = Math.cos(angle) * (radius - inset);
+                    const y = Math.sin(angle) * (radius - inset) + shift;
+                    if (segment === 0) g.moveTo(x, y); else g.lineTo(x, y);
+                }
+            }
+            g.stroke();
+        };
+        g.strokeColor = new Color(5, 26, 37, 215); g.lineWidth = 7; dashes(0, -2.5);
+        g.strokeColor = blue ? new Color(82, 208, 255) : new Color(255, 139, 115); g.lineWidth = 5; dashes(0, 0);
+        g.strokeColor = new Color(255, 252, 228); g.lineWidth = 1.8; dashes(1, 0.8);
+    }
+    private drawBodies(state: GameState): void {
+        const previous = this.bodyFrame;
+        this.bodyFrame = state;
+        const scale = this.flipped ? -pixelsPerMeter : pixelsPerMeter;
+        const radius = this.config.playerRadius * pixelsPerMeter;
+        for (const [index, player] of state.players.entries()) {
+            let body = this.bodyNodes.get(player.instanceId);
+            const last = previous?.players[index];
+            const samePlayer = last?.instanceId === player.instanceId;
+            const condition = state.conditions.values[player.templateId] ?? 'normal';
+            if (!body) {
+                body = this.node(this.bodiesLayer, `Disc-${player.instanceId}`, 0, 0).addComponent(Graphics);
+                this.bodyNodes.set(player.instanceId, body);
+            }
+            if (!samePlayer || last.ownerId !== player.ownerId
+                || (previous?.conditions.values[last.templateId] ?? 'normal') !== condition) {
+                body.clear();
+                body.fillColor = player.ownerId === 'blue' ? new Color(68, 167, 255) : new Color(245, 105, 102);
+                body.circle(0, 0, radius); body.fill();
+                body.strokeColor = Color.WHITE; body.lineWidth = 2; body.stroke();
+                if (condition !== 'normal') drawConditionBadge(body, condition, radius + 7, 0, 19);
+            }
+            if (samePlayer && samePoint(last.position, player.position)) continue;
+            const x = player.position.x * scale; const y = player.position.y * scale;
+            body.node.setPosition(x, y);
+            this.portraitNodes?.get(player.instanceId)?.node.setPosition(x, y);
+        }
+    }
+    private drawAim(state: GameState, gesture: ReturnType<LaunchGesture['preview']>, adjusted: boolean): void {
         const player = gesture && state.players.find(p => p.instanceId === gesture.playerId);
         if (!player) {
             if (this.powerFrame) { this.powerCircle.clear(); this.powerFrame = undefined; }
             if (this.aimFrame) { this.aim.clear(); this.aimFrame = undefined; }
             return;
         }
-        const x = player.position.x * pixelsPerMeter; const y = player.position.y * pixelsPerMeter;
+        const scale = this.flipped ? -pixelsPerMeter : pixelsPerMeter;
+        const x = player.position.x * scale; const y = player.position.y * scale;
         const shot = gesture?.aim;
         const power = Math.max(0, Math.min(1, shot?.power ?? 0));
         const maxRadius = this.catalog
@@ -429,25 +519,38 @@ export class PrototypeView {
             circle.circle(x, y, radius * pixelsPerMeter); circle.fill();
         }
         if (shot) {
-            const guide = aimGuide(player, state, shot.direction, this.config);
+            const guide = aimGuide(player, state, shot.direction, this.config, adjusted);
             const direction = guide.direction;
-            const length = guide.length * pixelsPerMeter;
-            const bend = (shot.curve ?? 0) * guide.maxBend * pixelsPerMeter;
-            const aimFrame = [x, y, direction.x, direction.y, length, bend];
+            const curve = shot.curve ?? 0;
+            const aimFrame = [x, y, direction.x, direction.y, guide.length, curve * guide.maxBend];
             if (aimFrame.every((value, index) => value === this.aimFrame?.[index])) return;
             this.aimFrame = aimFrame;
             const a = this.aim; a.clear();
-            const dash = this.config.aimDashLength * pixelsPerMeter;
-            const spacing = (this.config.aimDashLength + this.config.aimDashGap) * pixelsPerMeter;
-            const drawDashes = (offsetX: number, offsetY: number): void => {
+            const path = aimPath(guide, curve, this.config);
+            const length = path[path.length - 1].distance;
+            const dash = this.config.aimDashLength;
+            const spacing = dash + this.config.aimDashGap;
+            const drawDashes = (offsetX: number, offsetY: number, beginAt = 0): void => {
+                let index = 1;
                 const segment = (start: number, end: number): void => {
-                    const from = aimOffset(direction, length, bend, start);
-                    const to = aimOffset(direction, length, bend, end);
-                    a.moveTo(x + from.x + offsetX, y + from.y + offsetY);
-                    a.lineTo(x + to.x + offsetX, y + to.y + offsetY);
+                    while (index < path.length && path[index].distance <= start) index++;
+                    let beginning = true;
+                    while (index < path.length && start < end) {
+                        const from = path[index - 1]; const to = path[index];
+                        const stop = Math.min(end, to.distance);
+                        const pointAt = (distance: number) => {
+                            const t = (distance - from.distance) / (to.distance - from.distance);
+                            return { x: (from.x + (to.x - from.x) * t) * scale + offsetX,
+                                y: (from.y + (to.y - from.y) * t) * scale + offsetY };
+                        };
+                        if (beginning) { const point = pointAt(start); a.moveTo(point.x, point.y); beginning = false; }
+                        const point = pointAt(stop); a.lineTo(point.x, point.y);
+                        if (stop >= to.distance) index++;
+                        start = stop;
+                    }
                 };
-                let lastEnd = 0;
-                for (let offset = 0; offset < length; offset += spacing) {
+                let lastEnd = beginAt;
+                for (let offset = beginAt; offset < length; offset += spacing) {
                     const end = Math.min(offset + dash, length);
                     segment(offset, end);
                     lastEnd = end;
@@ -465,16 +568,30 @@ export class PrototypeView {
             a.strokeColor = new Color(151, 231, 238, 245); a.lineWidth = 5;
             drawDashes(0, 0);
             a.strokeColor = new Color(255, 255, 255, 235); a.lineWidth = 2;
-            drawDashes(-direction.y * 1.2, direction.x * 1.2);
+            drawDashes(-1, 1);
+            const firstImpact = path.find(point => point.impact);
+            if (firstImpact) {
+                a.strokeColor = new Color(255, 208, 106, 235); a.lineWidth = 2.8;
+                drawDashes(0, 0, firstImpact.distance);
+                for (const point of path) {
+                    if (!point.impact) continue;
+                    a.fillColor = new Color(39, 54, 57);
+                    a.circle(point.x * scale, point.y * scale, 5); a.fill();
+                    a.fillColor = new Color(255, 224, 145);
+                    a.circle(point.x * scale, point.y * scale, 3); a.fill();
+                }
+            }
         } else if (this.aimFrame) {
             this.aim.clear(); this.aimFrame = undefined;
         }
     }
     render(state: GameState, gesture: ReturnType<LaunchGesture['preview']>, status: string, info: string,
-        ballAngle = 0, feedback: MatchOverlay | null = null, ballRespotted = false, feedbackElapsed = 0): void {
+        ballAngle = 0, feedback: MatchOverlay | null = null, ballRespotted = false, feedbackElapsed = 0,
+        deltaSeconds = 0, adjustedAim = false): void {
+        this.drawTurnRings(state, deltaSeconds);
         this.drawBodies(state);
         this.drawBall(state, ballAngle, ballRespotted);
-        this.drawAim(state, gesture);
+        this.drawAim(state, gesture, adjustedAim);
         const activeSide = state.activeOperatorId as MatchSide;
         const turnSeconds = Math.max(0, Math.ceil(state.clock.turnRemainingMs / 1000));
         const warning = state.phase === 'Aiming' && turnSeconds <= 5;
@@ -506,14 +623,15 @@ export class PrototypeView {
         }
     }
     private drawBall(state: GameState, angle: number, respotted: boolean): void {
-        const position = state.ball.position;
+        const { x: ballX, y: ballY } = state.ball.position;
+        const position = this.flipped ? { x: -ballX, y: -ballY } : state.ball.position;
         const previous = this.ballFrame;
         const reset = !previous || previous.matchId !== state.matchId || (respotted && !previous.respotted);
         this.ballFrame = { matchId: state.matchId, position, angle, respotted };
         if (reset) this.ballSurface.reset();
         else if (samePoint(position, previous.position) && angle === previous.angle) return;
         else this.ballSurface.move(position.x - previous.position.x, position.y - previous.position.y,
-            this.config.ballRadius, angle - previous.angle);
+            this.config.ballRadius, ((angle - previous.angle + 180) % 360 + 360) % 360 - 180);
 
         const g = this.ball;
         const x = position.x * pixelsPerMeter, y = position.y * pixelsPerMeter;

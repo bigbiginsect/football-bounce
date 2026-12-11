@@ -4,7 +4,8 @@
 
 | 版本 | 构建号 | 安装包 | 内容与验证 |
 | --- | ---: | --- | --- |
-| **1.5.8** | 16 | `football-bounce-1.5.8-16-arm64.apk` | 满宽球场、卡通记分牌与约 2.8 秒的中央进球动画。签名与包内脚本已校验，Android 真机待试玩。 [记录](../worklogs/2026-12-10-scoreboard-goal-celebration/b2.md) |
+| **1.5.9** | 17 | `football-bounce-1.5.9-17-arm64.apk` | 联机运动包与补帧、两端本方在下、同步瞄准与边框反射、立体球门、旋转行动提示。签名与包内脚本已校验，Android 双机待复测。 [记录](../worklogs/2026-12-11-hotspot-playtest/b2.md) |
+| 1.5.8 | 16 | `football-bounce-1.5.8-16-arm64.apk` | 满宽球场、卡通记分牌与约 2.8 秒的中央进球动画。签名与包内脚本已校验，Android 真机待试玩。 [记录](../worklogs/2026-12-10-scoreboard-goal-celebration/b2.md) |
 | 1.5.8 | 15 | `football-bounce-1.5.8-arm64.apk` | 固定 105:68 球场铺满常见竖屏宽度。Creator 网页运行与安装包签名已校验，Android 真机待试玩。 [记录](../worklogs/2026-12-07-responsive-portrait/b2.md) |
 | 1.5.7 | 14 | `football-bounce-1.5.7-arm64.apk` | 基于提交 `b3122d3`，预设远程联机固定公网入口。签名及包内容已校验，Android 真机待试玩。 [记录](../worklogs/2026-12-09-remote-room-lobby/b3.md) |
 | 1.5.6 | 13 | `football-bounce-1.5.6-arm64.apk` | 拉开精度的瞄准线长度差，双指可从整条线接手并调整中点。Creator 网页双触点已实测，Android 真机待试玩。 [记录](../worklogs/2026-12-09-aim-length-and-curve-grip/b1.md) |

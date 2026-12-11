@@ -131,7 +131,7 @@ function createComputerServer({ WebSocketServer, box2d, config, runtime = path.r
                 timer = setInterval(() => {
                     const now = performance.now(); const delta = (now - previous) / 1000; previous = now;
                     try { gateway.tick(delta); } catch (error) { logger.error(`比赛服务异常：${error.message}`); void close(); }
-                }, 1000 / 60);
+                }, lanSettings.motionSeconds * 1000);
                 return httpServer.address();
             }).catch(async error => {
                 await close();

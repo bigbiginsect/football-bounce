@@ -16,6 +16,7 @@ export class RemoteRoom {
         conditions: ConditionSession, private readonly blue: LanPeer, hooks: LanHostHooks) {
         this.host = new LanHost(roomId, config, catalog, conditions, {
             createMatch: (...args) => hooks.createMatch(...args), ballAngle: () => hooks.ballAngle(),
+            aimChanged: message => this.sendBlue(message),
             roomChanged: room => {
                 this.sendBlue({ type: 'Lobby', room: this.decorate(room) }); hooks.roomChanged(this.decorate(room));
             },
@@ -39,7 +40,7 @@ export class RemoteRoom {
                 const message = JSON.parse(data) as ServerMessage;
                 if (message.type === 'Welcome' || message.type === 'Lobby') peer.send(JSON.stringify({ ...message, room: this.decorate(message.room) }));
                 else peer.send(data);
-                if (message.type === 'Snapshot') this.sendBlue(message);
+                if (message.type === 'Snapshot' || message.type === 'Motion') this.sendBlue(message, data);
             },
             close: () => {
                 this.red = undefined;
@@ -71,6 +72,7 @@ export class RemoteRoom {
             if (!result.ok) this.sendBlue({ type: 'Rejected', commandId: message.command.commandId, reason: result.reason });
             break;
         }
+        case 'Aim': this.host.preview(message, 'blue'); break;
         case 'Rematch': if (message.round === this.getRoom().round) this.host.rematch(); break;
         case 'Leave': this.close('蓝队已退出房间，本场已中止'); break;
         case 'Hello': this.sendBlue({ type: 'Rejected', commandId: '', reason: '连接已完成握手' }); break;
@@ -82,9 +84,9 @@ export class RemoteRoom {
         if (this.blueIdle >= lanSettings.timeoutSeconds) { this.close('蓝队连接超时，本场已中止'); return; }
         this.host.tick(seconds);
     }
-    private sendBlue(message: ServerMessage): void {
+    private sendBlue(message: ServerMessage, encoded?: string): void {
         if (this.closed) return;
-        try { this.blue.send(JSON.stringify(message)); } catch { this.close('蓝队连接发送失败，本场已中止'); }
+        try { this.blue.send(encoded ?? JSON.stringify(message)); } catch { this.close('蓝队连接发送失败，本场已中止'); }
     }
     close(reason = '电脑服务已关闭，本场已中止'): void {
         if (this.closed) return;
